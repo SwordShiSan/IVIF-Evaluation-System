@@ -12,7 +12,7 @@ from zipfile import BadZipFile, ZipFile
 
 from .dataset_assets import _decoded_image
 from .datasets import _digest, _write_json
-from .run_inputs import RunInputError, checked_path
+from .run_inputs import RunInputError, checked_path, file_digest
 
 
 AUXILIARY_SOURCES = {"vis_sam": "visible", "inf_sam": "infrared"}
@@ -75,6 +75,47 @@ def _register_mask(archive, members, output, dataset_id, prefix, name, source):
     }
 
 
+def _collect_samples(manifest, split_bytes, split_path, register):
+    val_names = [line.strip() for line in split_bytes.decode("utf-8-sig").splitlines()
+                 if line.strip()]
+    reference_order = {name: position for position, name in enumerate(val_names)}
+    if len(reference_order) != len(val_names):
+        raise RunInputError(f"Duplicate filename in split: {split_path}")
+    samples = {}
+    for scope in ("val", "test"):
+        for sample in manifest["scopes"].get(scope, {}).get("samples", ()):
+            assets = {}
+            issues = {}
+            for name, source_name in AUXILIARY_SOURCES.items():
+                source = sample[source_name]
+                if source is None:
+                    issues[name] = f"Catalog has no {source_name} image"
+                    continue
+                try:
+                    assets[name] = register(scope, name, source)
+                except (OSError, ValueError, BadZipFile) as error:
+                    issues[name] = str(error)
+            filename = PurePosixPath(sample["visible"]["path"]).name if sample["visible"] else ""
+            samples[sample["sample_key"]] = {
+                "reference_order": reference_order.get(filename),
+                "assets": assets,
+                "issues": issues,
+            }
+    return samples
+
+
+def _publish_manifest(manifest, output, split_path, split_bytes, samples, **source):
+    document = {
+        "schema_version": 1, "dataset_id": manifest["dataset_id"],
+        "dataset_manifest_sha256": manifest["manifest_sha256"],
+        **source, "reference_index": split_path,
+        "reference_index_sha256": sha256(split_bytes).hexdigest(), "samples": samples,
+    }
+    document["manifest_sha256"] = _digest(document)
+    _write_json(output / f"{manifest['dataset_id']}.json", document)
+    return document
+
+
 def build_auxiliary_manifest(archive_path, manifest, output):
     """Extract only cataloged SAM images and index them by full sample key."""
     dataset_id = manifest["dataset_id"]
@@ -83,53 +124,78 @@ def build_auxiliary_manifest(archive_path, manifest, output):
     prefix = ARCHIVE_DATASETS[dataset_id]
     output = output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    samples = {}
     cache = {}
     with ZipFile(archive_path) as archive:
         members = Counter(archive.namelist())
         split_path = f"{prefix}/val.txt"
         split_bytes = _read_member(archive, members, split_path)
-        val_names = [line.strip() for line in split_bytes.decode("utf-8-sig").splitlines()
-                     if line.strip()]
-        reference_order = {name: position for position, name in enumerate(val_names)}
-        if len(reference_order) != len(val_names):
-            raise RunInputError(f"Duplicate filename in ZIP split: {split_path}")
-        for scope in ("val", "test"):
-            for sample in manifest["scopes"].get(scope, {}).get("samples", ()):
-                assets = {}
-                issues = {}
-                for name, source_name in AUXILIARY_SOURCES.items():
-                    source = sample[source_name]
-                    if source is None:
-                        issues[name] = f"Catalog has no {source_name} image"
-                        continue
-                    cache_key = (name, PurePosixPath(source["path"]).name, source["sha256"])
-                    if cache_key in cache:
-                        assets[name] = cache[cache_key]
-                        continue
-                    try:
-                        asset = _register_mask(
-                            archive, members, output, dataset_id, prefix, name, source,
-                        )
-                    except (ValueError, BadZipFile) as error:
-                        issues[name] = str(error)
-                    else:
-                        assets[name] = cache[cache_key] = asset
-                filename = PurePosixPath(sample["visible"]["path"]).name if sample["visible"] else ""
-                samples[sample["sample_key"]] = {
-                    "reference_order": reference_order.get(filename),
-                    "assets": assets,
-                    "issues": issues,
-                }
-    document = {
-        "schema_version": 1, "dataset_id": dataset_id,
-        "dataset_manifest_sha256": manifest["manifest_sha256"],
-        "source_archive": archive_path.name, "reference_index": split_path,
-        "reference_index_sha256": sha256(split_bytes).hexdigest(), "samples": samples,
+
+        def register(_scope, name, source):
+            key = (name, PurePosixPath(source["path"]).name, source["sha256"])
+            if key not in cache:
+                cache[key] = _register_mask(archive, members, output, dataset_id, prefix, name, source)
+            return cache[key]
+
+        samples = _collect_samples(manifest, split_bytes, split_path, register)
+    return _publish_manifest(manifest, output, split_path, split_bytes, samples,
+                             source_archive=archive_path.name)
+
+
+def _register_directory_mask(data_root, dataset, dataset_relative, output, dataset_id, scope, name, source):
+    filename = PurePosixPath(source["path"]).name
+    if not re.fullmatch(r"[^/\\:\x00]+\.png", filename, re.IGNORECASE):
+        raise RunInputError(f"Invalid catalog image filename: {filename}")
+    source_folder = "vis" if name == "vis_sam" else "inf"
+    base = PurePosixPath("test") if scope == "test" else PurePosixPath()
+    expected_source = (base / source_folder / filename).as_posix()
+    if source["path"] != expected_source:
+        raise RunInputError(f"Unexpected {scope} source path in catalog: {source['path']}")
+    if file_digest(checked_path(dataset, expected_source)) != source["sha256"]:
+        raise RunInputError(f"Directory source bytes differ from the dataset catalog: {expected_source}")
+
+    mask = (base / name / filename).as_posix()
+    candidate = dataset / mask
+    if scope == "test" and not (candidate.exists() or candidate.is_symlink()):
+        root_source = (PurePosixPath(source_folder) / filename).as_posix()
+        if file_digest(checked_path(dataset, root_source)) != source["sha256"]:
+            raise RunInputError(f"Cannot reuse root SAM for different test source bytes: {root_source}")
+        mask = (PurePosixPath(name) / filename).as_posix()
+    source_path = (dataset_relative / mask).as_posix()
+    data = checked_path(data_root, source_path).read_bytes()
+    width, height = _mask_dimensions(data, source_path)
+    if (width, height) != (source["width"], source["height"]):
+        raise RunInputError(f"Auxiliary image size differs from its source: {source_path}")
+    digest = sha256(data).hexdigest()
+    relative = f"auxiliary/{dataset_id}/{name}/{digest}.png"
+    _write_mask(output, relative, data)
+    return {
+        "path": relative, "source_path": source_path, "sha256": digest,
+        "width": width, "height": height, "mode": "L", "source_sha256": source["sha256"],
     }
-    document["manifest_sha256"] = _digest(document)
-    _write_json(output / f"{dataset_id}.json", document)
-    return document
+
+
+def build_directory_auxiliary_manifest(data_root, manifest, output):
+    """Register the scoped SAM images directly from an expanded dataset tree."""
+    dataset_id = manifest["dataset_id"]
+    if dataset_id not in ARCHIVE_DATASETS:
+        raise RunInputError(f"No SAM directory layout registered for: {dataset_id}")
+    data_root = data_root.resolve()
+    dataset = checked_path(data_root, manifest["relative_root"], directory=True)
+    dataset_relative = PurePosixPath(manifest["relative_root"])
+    output = output.resolve()
+    if output.is_relative_to(data_root):
+        raise RunInputError("The SAM output directory must be outside the source data root")
+    output.mkdir(parents=True, exist_ok=True)
+    split_path = (dataset_relative / "val.txt").as_posix()
+    split_bytes = checked_path(data_root, split_path).read_bytes()
+
+    def register(scope, name, source):
+        return _register_directory_mask(data_root, dataset, dataset_relative, output, dataset_id,
+                                        scope, name, source)
+
+    samples = _collect_samples(manifest, split_bytes, split_path, register)
+    return _publish_manifest(manifest, output, split_path, split_bytes, samples,
+                             source_kind="directory", source_dataset=dataset_relative.as_posix())
 
 
 def load_auxiliary_manifest(root, manifest):
@@ -183,7 +249,9 @@ def stage_auxiliary_input(root, name, asset, staging_root=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--archive", type=Path, required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--archive", type=Path, help="Dataset ZIP containing images and SAM maps")
+    source.add_argument("--data-root", type=Path, help="Root of the expanded datasets")
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -193,7 +261,10 @@ def main(argv=None):
         if manifest["schema_version"] != 1 or digest != _digest(manifest):
             raise RunInputError("Dataset manifest digest or schema does not match")
         manifest["manifest_sha256"] = digest
-        auxiliary = build_auxiliary_manifest(args.archive, manifest, args.output)
+        if args.data_root:
+            auxiliary = build_directory_auxiliary_manifest(args.data_root, manifest, args.output)
+        else:
+            auxiliary = build_auxiliary_manifest(args.archive, manifest, args.output)
     except (KeyError, OSError, ValueError, BadZipFile) as error:
         parser.error(str(error))
     counts = Counter(name for entry in auxiliary["samples"].values() for name in entry["assets"])

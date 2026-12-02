@@ -27,6 +27,8 @@ def infer(request):
 
 MTFusion 实例在 `mtfusion/adapter.py`。其 M3FD 与 FMB 上下文共享主权重，分别输出同次前向的融合图与对应预测。准备命令在副本中启用与主权重一致的 SAM 模块，并显式设置运行设备。
 
+MTFusion 在容器中校验并解码冻结的 SAM 文件。样本的 `metadata.sam` 记录实际读取的 VIS、IR 语义图摘要和接收张量的编码器阶段。旧运行如需独立重放，可向 `evaluation.model_verify_mtfusion` 传入 `--model-package <当时登记的包目录>`，工具会验证该包的冻结摘要。
+
 参考对照命令读取冻结运行，调用论文代码的检测或分割入口，逐样本核对提示、融合像素和原生预测。
 
 ```powershell

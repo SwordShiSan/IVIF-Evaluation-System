@@ -67,7 +67,7 @@ $env:IVIF_CPU_IMAGE = 'ivif-evaluation-mtfusion:cpu'
 $env:IVIF_CUDA_IMAGE = 'ivif-evaluation-mtfusion:cuda'
 ```
 
-完成后端使用说明中的资源配置后，CUDA 复跑命令为 `python -m evaluation.check_stage3 --device cuda:0`。登记阶段使用 CPU 镜像解析上下文，执行阶段使用预检冻结的 CUDA 镜像。检测 AP、分割混淆矩阵与传统融合指标使用宿主 CPU，融合推理和 IQA 使用请求设备。
+完成后端使用说明中的资源配置后，CUDA 复跑命令为 `python -m evaluation.check_stage3 --device cuda:0 --package mtfusion-sam-directory`。登记阶段使用 CPU 镜像解析上下文，执行阶段使用预检冻结的 CUDA 镜像。检测 AP、分割混淆矩阵与传统融合指标使用宿主 CPU，融合推理和 IQA 使用请求设备。
 
 ## 参考复算
 

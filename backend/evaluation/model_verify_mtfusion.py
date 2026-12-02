@@ -20,8 +20,11 @@ REFERENCE_SOURCES = (
 )
 
 
-def stage_reference(source, package, code_sha256):
-    stage(source, package)
+def stage_reference(source, package, code_sha256, registered_package=None):
+    if registered_package is None:
+        stage(source, package)
+    else:
+        shutil.copytree(registered_package, package, symlinks=True)
     if code_sha256 and directory_digest(package) != code_sha256:
         raise ValueError("Staged MTFusion package differs from the frozen run.")
     for relative in REFERENCE_SOURCES:
@@ -112,7 +115,7 @@ def verify(args):
     with TemporaryDirectory(prefix="verify-mtfusion-", dir=args.actual_run.parent) as folder:
         root = Path(folder)
         package, inputs, result = root / "package", root / "input", root / "result"
-        stage_reference(args.source, package, snapshot["model"]["code_sha256"])
+        stage_reference(args.source, package, snapshot["model"]["code_sha256"], args.model_package)
         result.mkdir()
         context = snapshot["context"]
         dataset_name = {"m3fd-detection": "M3FD", "fmb-segmentation": "FMB"}[context["id"]]
@@ -143,6 +146,7 @@ def main():
     parser = ArgumentParser(description=__doc__)
     for name in ("actual-run", "source", "data-root", "auxiliary-root", "weight"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--model-package", type=Path, help="Original registered package for an older run")
     args = parser.parse_args()
     try:
         report = verify(args)

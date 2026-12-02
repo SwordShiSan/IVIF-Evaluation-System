@@ -116,6 +116,13 @@ def verify_run(client, settings, run_id):
                 and metadata["seed"] == config["seed"]
                 and metadata["agnostic_prompt"] and metadata["task_prompt"],
                 f"Missing or inconsistent prompt metadata for {key}")
+        sam = metadata.get("sam")
+        from_directory = any("source_path" in sample[name] for name in ("vis_sam", "inf_sam"))
+        if from_directory or sam is not None:
+            _expect(sam == {
+                "vis_sha256": sample["vis_sam"]["sha256"], "inf_sha256": sample["inf_sam"]["sha256"],
+                "encoder_stages": [2, 3, 4],
+            }, f"Missing or inconsistent SAM forward evidence for {key}")
         with Image.open(_check_file(directory, indexed["fused_image"])) as image:
             _expect((image.format, image.mode, image.size) == ("PNG", "RGB", case["size"]),
                     f"Unexpected fused image format or size for {key}")

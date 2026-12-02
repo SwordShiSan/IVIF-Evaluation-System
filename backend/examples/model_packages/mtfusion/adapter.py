@@ -1,6 +1,7 @@
 """MTFusion reference detection and segmentation behind the model package contract."""
 
 from argparse import Namespace
+from functools import partial
 from hashlib import sha256
 import json
 import os
@@ -34,7 +35,6 @@ def describe():
 def _read_input(path, *, color=False, repeat_gray=False):
     import cv2
     import numpy as np
-    import torch
 
     image = cv2.imread(str(path), cv2.IMREAD_COLOR if color else cv2.IMREAD_GRAYSCALE)
     if image is None:
@@ -45,8 +45,53 @@ def _read_input(path, *, color=False, repeat_gray=False):
         image = image[:, :, None]
         if repeat_gray:
             image = np.repeat(image, 3, axis=2)
+    return _input_tensor(image)
+
+
+def _input_tensor(image):
+    import numpy as np
+    import torch
+
     chw = (image.astype(np.float64) / 255.0).transpose(2, 0, 1)
     return torch.from_numpy(np.ascontiguousarray(chw)).float().unsqueeze(0)
+
+
+def _read_sam(root, asset, device):
+    import cv2
+    import numpy as np
+
+    path = root / asset["path"]
+    data = path.read_bytes()
+    digest = sha256(data).hexdigest()
+    if digest != asset["sha256"]:
+        raise ValueError(f"SAM bytes changed before model decode: {path.name}")
+    image = cv2.imdecode(np.frombuffer(data, dtype=np.uint8), cv2.IMREAD_GRAYSCALE)
+    if image is None or image.shape != (asset["height"], asset["width"]):
+        raise ValueError(f"Invalid SAM image dimensions: {path.name}")
+    return _input_tensor(image[:, :, None]).to(device), digest
+
+
+def _forward_with_sam(model, visible, infrared, agnostic, related, vis_sam, inf_sam, task_id):
+    seen = []
+    blocks = [taca.semantic_inject_block for taca in model.backbone.TACAs]
+    expected = list(range(2, 2 + len(blocks)))
+
+    def observe(stage, _module, args):
+        if len(args) != 4 or args[2] is not vis_sam or args[3] is not inf_sam:
+            raise RuntimeError(f"MTFusion encoder stage {stage} received different SAM tensors")
+        seen.append(stage)
+
+    hooks = []
+    try:
+        for stage, block in zip(expected, blocks, strict=True):
+            hooks.append(block.register_forward_pre_hook(partial(observe, stage)))
+        result = model(visible, infrared, agnostic, related, vis_sam, inf_sam, task_id=task_id)
+    finally:
+        for hook in hooks:
+            hook.remove()
+    if not expected or seen != expected:
+        raise RuntimeError(f"MTFusion SAM injection stages differ: expected {expected}, got {seen}")
+    return result, seen
 
 
 def _fused_image(tensor, destination):
@@ -144,12 +189,15 @@ def infer(request):
             try:
                 visible = _read_input(root / sample["visible"]["path"], color=True).to(device)
                 infrared = _read_input(root / sample["infrared"]["path"], repeat_gray=True).to(device)
-                vis_sam = _read_input(root / sample["vis_sam"]["path"]).to(device)
-                inf_sam = _read_input(root / sample["inf_sam"]["path"]).to(device)
-                semantic, detections, _, image = model(
+                vis_sam, vis_digest = _read_sam(root, sample["vis_sam"], device)
+                inf_sam, inf_digest = _read_sam(root, sample["inf_sam"], device)
+                (semantic, detections, _, image), stages = _forward_with_sam(
+                    model,
                     visible, infrared, clip.tokenize(prompt_a).to(device),
                     clip.tokenize(prompt_r).to(device), vis_sam, inf_sam, task_id=task_id,
                 )
+                row["metadata"]["sam"] = {"vis_sha256": vis_digest, "inf_sha256": inf_digest,
+                                          "encoder_stages": stages}
                 for artifact in request["artifacts"]:
                     extension = "json" if artifact == "detections" else "png"
                     relative = f"{artifact}-{stem}.{extension}"
