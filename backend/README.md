@@ -10,6 +10,44 @@ python -m evaluation.datasets --data-root "../../数据集" --output "../../运�
 python -m unittest discover -s tests -v
 ```
 
+## 第四阶段级联检测与分割
+
+在本文件前文的后端环境上，选择一个包含融合模型与下游包的本地 `IVIF_MODEL_ROOT`，以及独立的 `IVIF_STATE_ROOT`。从 `backend` 运行以下命令登记三份默认权重。M3FD 使用 Ours YOLOv8s，FMB 和 MSRS 分别使用 SeAFusion 的完整 MiT-B3 检查点。
+
+```powershell
+python -m evaluation.model_stage_downstream --references '../../参考资料'
+```
+
+脚本打印版本 ID 和权重摘要，并将默认绑定保存到 `IVIF_STATE_ROOT/downstream-defaults.json`。可用 `IVIF_DOWNSTREAM_DEFAULTS` 指定绑定文件。模型、配置、权重和参考实现的适配副本均保存在本地模型目录。可通过 `--dataset` 只登记指定默认版本。
+
+如有 LLVIP 配套的单类 `Person` 检测权重，可使用下列命令登记用户版本。SegFormer 用户版本另需传入对应的 `--config`。
+
+```powershell
+python -m evaluation.model_stage_downstream --references '../../参考资料' --dataset llvip --checkpoint '<LLVIP权重.pt>'
+```
+
+运行预检可传 `task_mode`，值为 `auto`、`native` 或 `cascade`。自动模式优先查找兼容的原生输出。传入 `downstream_model_id` 时使用该版本进行级联。只选择级联模式时使用所选数据集的默认绑定。LLVIP 自动评测在缺默认权重时返回 `skipped_metrics`，显式请求检测则返回权重缺项及仍可选择的指标。
+
+```json
+{
+  "model_id": "<融合模型版本>",
+  "dataset_id": "fmb",
+  "scope": "val",
+  "sample_ids": ["00043", "00044"],
+  "task_mode": "cascade",
+  "device": "cpu"
+}
+```
+
+`task_protocol`、结果 CSV 和 `artifacts.json` 记录预测来源、权重版本及实际级联输入的融合图摘要。分割计分读取类别 ID PNG。FMB 的 15 类矩阵保留 Bicycle，mIoU 固定排除该类。
+
+```powershell
+python -m evaluation.check_stage4 --device cpu
+python -m evaluation.model_verify_downstream <运行ID> --report '<参考对照.json>'
+```
+
+默认验收命令期望本地模型目录存在第二阶段的 `adafusion` 包及 `adafusion-checkpoint.pth`。如需复核显式权重覆盖，传入 `--source user`。原生复跑可用第三阶段命令，或传入 `--source native`、MTFusion 包和权重，并用 `--dataset` 选择原生任务支持的数据集。
+
 上面的路径适用于仓库放在论文的 `评测系统` 目录下时。独立克隆时，传入本机的数据根与输出目录。输出目录包含每个数据集的 JSON 和 `validation-report.json`。命令成功表示报告已生成。使用报告中的 `issues` 和 `eligible_counts` 判断哪些样本可进入相应评测。
 
 ## 读取清单

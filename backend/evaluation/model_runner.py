@@ -20,6 +20,7 @@ from .dataset_assets import AssetError, resolve_asset
 
 MODEL_INPUTS = frozenset({"infrared", "visible"})
 AUXILIARY_INPUTS = frozenset({"inf_sam", "vis_sam"})
+DOWNSTREAM_ARTIFACTS = {"detection": "detections", "segmentation": "segmentation_mask"}
 MODEL_ARTIFACTS = {"fused_image": ("fused", ".png"), "detections": ("detections", ".json"),
                    "segmentation_mask": ("segmentation", ".png")}
 BOOTSTRAP = Path(__file__).with_name("model_bootstrap.py")
@@ -89,7 +90,7 @@ def _docker_run(image, device, arguments, mounts, timeout):
         "--security-opt=no-new-privileges", "--pids-limit=128",
         "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=512m",
         "--env=PYTHONDONTWRITEBYTECODE=1", "--env=OMP_NUM_THREADS=4",
-        "--env=MKL_NUM_THREADS=4", "--env=HOME=/tmp",
+        "--env=MKL_NUM_THREADS=4", "--env=HOME=/tmp", "--env=MPLCONFIGDIR=/tmp/matplotlib",
         "--entrypoint=python",
     ]
     if device != "cpu":
@@ -161,8 +162,9 @@ def _valid_context(item):
     return (
         all(isinstance(item[key], str) and re.fullmatch(r"[a-z0-9-]{1,60}", item[key])
             for key in ("id", "dataset_id"))
-        and _names(item["inputs"], MODEL_INPUTS | AUXILIARY_INPUTS)
-        and MODEL_INPUTS <= set(item["inputs"])
+        and _names(item["inputs"], MODEL_INPUTS | AUXILIARY_INPUTS | {"fused_image"})
+        and (MODEL_INPUTS <= set(item["inputs"]) and "fused_image" not in item["inputs"]
+             or item["inputs"] == ["fused_image"])
         and _names(item["artifacts"], MODEL_ARTIFACTS)
         and isinstance(classes, list) and all(isinstance(name, str) and name for name in classes)
         and len(set(classes)) == len(classes)
@@ -182,10 +184,12 @@ def validate_description(description):
     raise RunnerError("describe() must declare supported inputs and artifacts, or unique dataset task contexts.")
 
 
-def describe_model(package: Path, entry: str, image: str, device: str = "cpu") -> dict:
+def describe_model(package: Path, entry: str, image: str, device: str = "cpu", *, weight=None) -> dict:
     with TemporaryDirectory(prefix="ivif-describe-") as folder:
         scratch = Path(folder)
         mounts = _entry_mounts(package, entry, scratch)
+        if weight is not None:
+            mounts.append(_bind(weight, _weight_path(weight)))
         _docker_run(image, device, ["-B", "/ivif/bootstrap.py", "describe", entry],
                     mounts, DESCRIBE_TIMEOUT)
         description = _read_response(scratch)
@@ -219,9 +223,9 @@ def _accept_artifact(scratch, output, sample, kind, relative):
             artifact.load()
             if artifact.format != "PNG":
                 raise ValueError(f"{kind} must be PNG data.")
-            visible = sample["visible"]
-            if "width" in visible and "height" in visible:
-                if artifact.size != (visible["width"], visible["height"]):
+            dimensions = sample.get("fused_image", sample.get("visible", {}))
+            if "width" in dimensions and "height" in dimensions:
+                if artifact.size != (dimensions["width"], dimensions["height"]):
                     raise ValueError(f"{kind} dimensions differ from the staged source.")
             if kind == "segmentation_mask" and artifact.mode not in {"L", "P"}:
                 raise ValueError("Segmentation masks must store class indices.")
@@ -276,6 +280,10 @@ def _accept_results(scratch, output, samples, artifacts):
     return {"samples": accepted}
 
 
+def _weight_path(weight):
+    return "/ivif/checkpoint" + (".pt" if weight.suffix.lower() == ".pt" else "")
+
+
 def infer_model(package: Path, entry: str, image: str, data_root: Path, weight: Path | None,
                 output: Path, request: dict) -> dict:
     artifacts = request["artifacts"]
@@ -299,14 +307,14 @@ def infer_model(package: Path, entry: str, image: str, data_root: Path, weight: 
         invocation = scratch / "request.json"
         command_request = {
             **request, "samples": samples, "data_root": "/ivif/input", "output_dir": "/ivif/result",
-            "weight_path": "/ivif/checkpoint" if weight is not None else None,
+            "weight_path": _weight_path(weight) if weight is not None else None,
         }
         invocation.write_text(json.dumps(command_request, ensure_ascii=False, allow_nan=False),
                               encoding="utf-8")
         mounts = _entry_mounts(package, entry, scratch_output)
         mounts.extend([_bind(data_root, "/ivif/input"), _bind(invocation, "/ivif/request.json")])
         if weight is not None:
-            mounts.append(_bind(weight, "/ivif/checkpoint"))
+            mounts.append(_bind(weight, _weight_path(weight)))
         _docker_run(image, request["device"], ["-B", "/ivif/bootstrap.py", "infer", entry],
                     mounts, INFERENCE_TIMEOUT)
         return _accept_results(scratch_output, output, samples, artifacts)

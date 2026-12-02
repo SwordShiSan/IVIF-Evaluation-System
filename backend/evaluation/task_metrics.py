@@ -220,6 +220,7 @@ def segmentation_summary(confusions, classes: Sequence[str], *, exclude_from_mea
     included = [row["iou"] for row in class_rows if row["in_mean"]]
     return {
         "miou": float(np.mean(included)) if included else None,
+        "scored_class_count": len(included),
         "valid_pixels": int(confusion.sum()), "correct_pixels": int(intersections.sum()),
         "confusion_matrix": confusion.tolist(), "class_rows": class_rows,
     }

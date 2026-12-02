@@ -15,7 +15,7 @@ from .api import library_versions
 from .auxiliary_assets import stage_auxiliary_input
 from .datasets import _write_json
 from .metrics import TASK_FAMILIES, MetricValue, metric_device, prepare_metric
-from .model_runner import MODEL_INPUTS, RunnerError, infer_model
+from .model_runner import DOWNSTREAM_ARTIFACTS, MODEL_INPUTS, RunnerError, infer_model
 from .run_inputs import (
     RunInputError, Settings, checked_path, directory_digest, file_digest, stage_asset, stage_sample, verify_package,
 )
@@ -33,7 +33,9 @@ SUMMARY_COLUMNS = (
     "condition", "scope", "metric", "family", "device", "planned_count",
     "success_count", "failed_count", "undefined_count", "infinite_count", "finite_count", "mean",
 )
-TASK_ARTIFACTS = {"detection": "detections", "segmentation": "segmentation_mask"}
+PROVENANCE_COLUMNS = ("task_source", "weight_source", "task_model_id", "task_weight_sha256",
+                      "task_config_sha256", "task_inference_device")
+TASK_TOTAL_COLUMNS = ("evaluated_count", "target_count", "valid_pixels", "scored_class_count")
 TASK_CLASS_COLUMNS = (
     "family", "class_id", "class_name", "target_count", "prediction_count",
     "ap50", "ap50_95", "tp", "fp", "fn", "iou", "intersection", "union", "in_mean",
@@ -55,7 +57,7 @@ def _model_outputs(settings, snapshot, attempt, staging):
     label_errors = {}
     verified = []
     context = snapshot.get("context")
-    declared = context["inputs"] if context else sorted(MODEL_INPUTS)
+    declared = context["inputs"] if context else snapshot["model"]["capabilities"]["inputs"]
     auxiliary = sorted(set(declared) - MODEL_INPUTS)
     for sample in snapshot["samples"]:
         if not any(metric["family"] in sample["eligible_metrics"] for metric in snapshot["metrics"]):
@@ -81,6 +83,8 @@ def _model_outputs(settings, snapshot, attempt, staging):
         return outcomes, data, label_errors
     model = snapshot["model"]
     for step in snapshot["plan"]:
+        if step["provider"] != snapshot["model_id"]:
+            continue
         try:
             prediction = infer_model(package_copy, model["entry"], snapshot["image"], data, weight, attempt, {
                 "device": snapshot["device"], "seed": snapshot["seed"],
@@ -94,6 +98,56 @@ def _model_outputs(settings, snapshot, attempt, staging):
             break
         outcomes.update({item["sample_key"]: item for item in prediction["samples"]})
     return outcomes, data, label_errors
+
+
+def _downstream_outputs(settings, snapshot, outcomes, attempt, staging):
+    downstream = snapshot["downstream"]
+    context = downstream["context"]
+    artifact, = context["artifacts"]
+    model = downstream["model"]
+    package_copy = staging / "downstream-package"
+    images = staging / "downstream-input"
+    images.mkdir()
+    samples = []
+    for sample in snapshot["samples"]:
+        outcome = outcomes.get(sample["sample_key"], {})
+        relative = outcome.get("artifacts", {}).get("fused_image")
+        if not relative:
+            continue
+        image = checked_path(attempt, relative)
+        shutil.copyfile(image, images / image.name)
+        asset = {"path": image.name, "sha256": file_digest(image),
+                 **{key: sample["visible"][key] for key in ("width", "height")}}
+        samples.append({key: sample[key] for key in ("sample_key", "sample_id", "condition")}
+                       | {"fused_image": asset})
+    if not samples:
+        return
+    try:
+        directory, weight = verify_package(settings, model)
+        shutil.copytree(directory, package_copy)
+        if directory_digest(package_copy) != model["code_sha256"]:
+            raise RunInputError("Downstream package changed during staging")
+        response = infer_model(
+            package_copy, model["entry"], downstream["image"], images, weight, attempt,
+            {"device": snapshot["device"], "seed": snapshot["seed"], "samples": samples,
+             "artifacts": [artifact], "inputs": ["fused_image"], "context": context,
+             "weight_sha256": model["weight_sha256"]},
+        )
+    except (OSError, RunnerError, RunInputError) as error:
+        for sample in samples:
+            outcomes[sample["sample_key"]].setdefault("artifact_errors", {})[artifact] = str(error)
+        return
+    input_assets = {sample["sample_key"]: sample["fused_image"] for sample in samples}
+    for result in response["samples"]:
+        key = result["sample_key"]
+        outcome = outcomes[key]
+        outcome.setdefault("artifacts", {}).update(result["artifacts"])
+        if result.get("error"):
+            outcome.setdefault("artifact_errors", {})[artifact] = result["error"]
+        outcome.setdefault("metadata", {})["downstream"] = {
+            "model_id": downstream["model_id"], "input_sha256": input_assets[key]["sha256"],
+            "inference": result.get("metadata", {}),
+        }
 
 
 def _metric_rows(settings, snapshot, metric, outcomes, data, attempt, runtime_changed):
@@ -175,7 +229,7 @@ def _segmentation_sample(prediction, _sample, label_path, protocol):
 
 def _task_result(snapshot, family, outcomes, staging, attempt, label_errors, runtime_changed):
     protocol = snapshot["task_protocol"]
-    artifact = TASK_ARTIFACTS[family]
+    artifact = DOWNSTREAM_ARTIFACTS[family]
     samples = {}
     contributions = []
     evaluate = {"detection": _detection_sample, "segmentation": _segmentation_sample}[family]
@@ -214,12 +268,19 @@ def _task_result(snapshot, family, outcomes, staging, attempt, label_errors, run
         for row in result["class_rows"]:
             for key in {"ap50", "ap50_95", "iou"} & row.keys():
                 row[key] = None
-    return {**result, "samples": samples, "failed_count": failed,
+    return {**result, "protocol": protocol, "samples": samples, "failed_count": failed,
             "planned_count": len(samples), "evaluated_count": len(contributions)}
 
 
 def _task_rows(snapshot, metric, result, outcomes):
     rows = []
+    protocol = result["protocol"]
+    provenance = dict(zip(PROVENANCE_COLUMNS, (
+        protocol["source"], protocol.get("weight_source", "native"),
+        protocol.get("model_id", snapshot["model_id"]), protocol.get("weight_sha256"),
+        protocol.get("config_sha256", snapshot["model"]["code_sha256"]),
+        protocol.get("device", snapshot["device"]),
+    )))
     for sample in snapshot["samples"]:
         key = sample["sample_key"]
         entry = result["samples"][key]
@@ -230,11 +291,13 @@ def _task_rows(snapshot, metric, result, outcomes):
             "score": None, "status": entry["status"], "reason": entry["reason"],
             "fused_image": outcomes.get(key, {}).get("artifacts", {}).get("fused_image", ""),
             "prediction": entry["prediction"],
+            **provenance,
         })
     summary, = _summaries(rows)
     score = result[metric["id"]]
     summary.update(mean=score, finite_count=int(score is not None),
-                   undefined_count=int(score is None and not result["failed_count"]))
+                   undefined_count=int(score is None and not result["failed_count"]), **provenance)
+    summary.update({key: result[key] for key in TASK_TOTAL_COLUMNS if key in result})
     return rows, summary
 
 
@@ -294,6 +357,8 @@ def evaluate(settings, run):
             outcomes = {sample["sample_key"]: {"error": str(error)} for sample in snapshot["samples"]}
             data = staging / "input"
             label_errors = {}
+        if snapshot.get("downstream"):
+            _downstream_outputs(settings, snapshot, outcomes, attempt, staging)
         artifact_index = {}
         for key, outcome in outcomes.items():
             artifact_index[key] = {
@@ -310,7 +375,8 @@ def evaluate(settings, run):
         families = sorted({metric["family"] for metric in snapshot["metrics"]} & TASK_FAMILIES)
         task_results = {family: _task_result(snapshot, family, outcomes, staging, attempt,
                                              label_errors, runtime_changed) for family in families}
-        sample_columns = (*SAMPLE_COLUMNS, "prediction") if task_results else SAMPLE_COLUMNS
+        sample_columns = (*SAMPLE_COLUMNS, "prediction", *PROVENANCE_COLUMNS) if task_results else SAMPLE_COLUMNS
+        summary_columns = (*SUMMARY_COLUMNS, *PROVENANCE_COLUMNS, *TASK_TOTAL_COLUMNS) if task_results else SUMMARY_COLUMNS
         csv_files = ["samples.csv", "summary.csv"]
         if task_results:
             csv_files.extend(_export_task_results(attempt, task_results))
@@ -318,7 +384,7 @@ def evaluate(settings, run):
               (attempt / "summary.csv").open("w", newline="", encoding="utf-8") as summary_file):
             details = csv.DictWriter(detail_file, fieldnames=sample_columns)
             details.writeheader()
-            summaries = csv.DictWriter(summary_file, fieldnames=SUMMARY_COLUMNS)
+            summaries = csv.DictWriter(summary_file, fieldnames=summary_columns)
             summaries.writeheader()
             for metric in snapshot["metrics"]:
                 family = metric["family"]
@@ -339,7 +405,8 @@ def evaluate(settings, run):
         **({"task_summary": {
             family: {key: value for key, value in result.items()
                      if key in {"map50", "map50_95", "miou", "evaluated_count", "failed_count",
-                                "target_count", "prediction_count", "valid_pixels", "correct_pixels"}}
+                                "target_count", "prediction_count", "valid_pixels", "correct_pixels",
+                                "scored_class_count"}}
             for family, result in task_results.items()
         }} if task_results else {}),
     }

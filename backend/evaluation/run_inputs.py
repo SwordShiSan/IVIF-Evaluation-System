@@ -24,6 +24,7 @@ class Settings:
     cpu_image: str = "ivif-evaluation-runtime:cpu"
     cuda_image: str = "ivif-evaluation-runtime:cuda"
     auxiliary_root: Path | None = None
+    downstream_defaults: Path | None = None
 
     @classmethod
     def from_env(cls):
@@ -32,9 +33,20 @@ class Settings:
             "IVIF_STATE_ROOT", "IVIF_IQA_CACHE",
         )]
         auxiliary = os.getenv("IVIF_AUX_ROOT")
+        defaults = os.getenv("IVIF_DOWNSTREAM_DEFAULTS")
         return cls(*paths, os.getenv("IVIF_CPU_IMAGE", cls.cpu_image),
                    os.getenv("IVIF_CUDA_IMAGE", cls.cuda_image),
-                   Path(auxiliary).resolve() if auxiliary else None)
+                   Path(auxiliary).resolve() if auxiliary else None,
+                   Path(defaults).resolve() if defaults else None)
+
+    def runtime_images(self, kind):
+        prefix, tag = {
+            "detection": ("YOLO", "mtfusion"),
+            "segmentation": ("SEGFORMER", "segformer"),
+        }[kind]
+        return {device: os.getenv(f"IVIF_{prefix}_{device.upper()}_IMAGE",
+                                  f"ivif-evaluation-{tag}:{device}")
+                for device in ("cpu", "cuda")}
 
 def text_field(value, field):
     if not isinstance(value, str) or not value or len(value) > 512 or "\0" in value:

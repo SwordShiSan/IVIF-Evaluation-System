@@ -78,3 +78,22 @@ $env:IVIF_CUDA_IMAGE = 'ivif-evaluation-mtfusion:cuda'
 ```
 
 可对同一运行目录指定 `--device cuda:0`，按需要调整 `--absolute-tolerance` 和 `--relative-tolerance`。报告保留观测分数、参考分数和逐项绝对差值。
+
+## 第四阶段级联镜像
+
+从 `backend` 构建两个下游运行环境。YOLO 使用与 MTFusion 相同的 Ultralytics 8.3.40，SegFormer 使用配套的 MMCV 1.3.0 和本地参考 MMSegmentation。登记模型时使用 CPU 镜像读取检查点兼容信息。
+
+```powershell
+docker build --target mtfusion -f Dockerfile.runtime -t ivif-evaluation-mtfusion:cpu .
+docker build --target segformer -f Dockerfile.runtime -t ivif-evaluation-segformer:cpu .
+```
+
+在 CUDA 12.6 兼容机器上按前文配置宿主 CUDA PyTorch，再构建使用同一模型定义的 CUDA 镜像并执行验收。
+
+```powershell
+docker build --target mtfusion --build-arg TORCH_CHANNEL=cu126 -f Dockerfile.runtime -t ivif-evaluation-mtfusion:cuda .
+docker build --target segformer --build-arg TORCH_CHANNEL=cu126 -f Dockerfile.runtime -t ivif-evaluation-segformer:cuda .
+python -m evaluation.check_stage4 --device cuda:0
+```
+
+下游镜像标签可分别通过 `IVIF_YOLO_CPU_IMAGE`、`IVIF_YOLO_CUDA_IMAGE`、`IVIF_SEGFORMER_CPU_IMAGE` 和 `IVIF_SEGFORMER_CUDA_IMAGE` 覆盖。正式分割推理在容器中独立加载完整骨干与任务头，沿用 `test_palette.py` 的测试管线。原参考源码与冻结适配包分开保存。

@@ -7,9 +7,11 @@ from flask import Flask, jsonify, request, send_file
 
 from .auxiliary_assets import attach_auxiliary_inputs, load_auxiliary_manifest, stage_auxiliary_input
 from .datasets import _digest
+from .downstream import MissingDownstream, resolve_downstream, task_request
 from .metrics import METRICS, TASK_FAMILIES, iqa_resource_paths, probe_metrics
 from .model_runner import (
-    MODEL_INPUTS, RunnerError, describe_model, probe_device, resolve_runtime_image, sample_seed,
+    DOWNSTREAM_ARTIFACTS, MODEL_INPUTS, RunnerError, describe_model, probe_device,
+    resolve_runtime_image, sample_seed,
 )
 from .run_inputs import (
     RunInputError, Settings, device_field, directory_digest, file_digest, load_manifest,
@@ -23,7 +25,7 @@ CSV_FILES = {
     "samples": "samples.csv", "summary": "summary.csv", "classes": "classes.csv",
     "detection-matches": "detection-matches.csv", "confusion-matrix": "confusion-matrix.csv",
 }
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 MEAN_EXCLUSIONS = {"fmb": [13]}
 
 
@@ -67,26 +69,40 @@ def register_package(settings, data):
     directory, weight = package_paths(settings, package)
     package["code_sha256"] = directory_digest(directory)
     package["weight_sha256"] = file_digest(weight) if weight is not None else None
-    probe_image = resolve_runtime_image(settings.cpu_image)
-    package["runtime"] = {"cpu": settings.cpu_image, "cuda": settings.cuda_image,
-                          "description_image": probe_image}
-    package["capabilities"] = describe_model(directory, package["entry"], probe_image, "cpu")
+    kind = data.get("kind", "fusion")
+    if kind not in ("fusion", *DOWNSTREAM_ARTIFACTS):
+        raise RunInputError("kind must be fusion, detection or segmentation")
+    downstream = kind != "fusion"
+    if downstream and weight is None:
+        raise RunInputError("A downstream model package requires a checkpoint")
+    runtime = settings.runtime_images(kind) if downstream else {
+        "cpu": settings.cpu_image, "cuda": settings.cuda_image,
+    }
+    probe_image = resolve_runtime_image(runtime["cpu"])
+    package["runtime"] = {**runtime, "description_image": probe_image}
+    options = {"weight": weight} if downstream else {}
+    package["capabilities"] = describe_model(directory, package["entry"], probe_image, "cpu", **options)
     capabilities = package["capabilities"]
-    if not any("fused_image" in candidate["artifacts"]
+    if downstream:
+        contexts = capabilities.get("contexts", [])
+        if not contexts or any(context["inputs"] != ["fused_image"]
+                               or context["artifacts"] != [DOWNSTREAM_ARTIFACTS[kind]]
+                               for context in contexts):
+            raise RunInputError(f"A {kind} package must declare fused_image input and its task output")
+        package["kind"] = kind
+    elif not any("fused_image" in candidate["artifacts"] and "fused_image" not in candidate["inputs"]
                for candidate in capabilities.get("contexts", [capabilities])):
         raise RunInputError("A model package must produce fused_image")
     verify_package(settings, package)
     return package
 
 
-def _chosen_metrics(manifest, data, contexts):
+def _chosen_metrics(manifest, data):
     eligible = {metric for metric, spec in METRICS.items()
                 if spec.family in manifest["protocol"]["allowed_metrics"]}
     selected = data.get("metrics")
     if selected is None:
-        return [key for key, metric in METRICS.items() if key in eligible
-                and (metric.family not in TASK_FAMILIES
-                     or any(set(metric.inputs) <= set(context["artifacts"]) for context in contexts))]
+        return [key for key in METRICS if key in eligible]
     if (not isinstance(selected, list) or not selected
             or not all(isinstance(metric, str) for metric in selected)
             or len(selected) != len(set(selected))):
@@ -146,23 +162,48 @@ def preview_run(settings, store, data):
     if type(seed) is not int or not 0 <= seed < 2**63:
         raise RunInputError("seed must be an integer between 0 and 2^63-1")
     package = model["package"]
+    if package.get("kind") in DOWNSTREAM_ARTIFACTS:
+        raise RunInputError("model_id must identify a fusion package")
     verify_package(settings, package)
 
     capabilities = package["capabilities"]
     contexts = _compatible_contexts(capabilities, manifest)
-    selected = _chosen_metrics(manifest, data, contexts)
+    selected = _chosen_metrics(manifest, data)
     samples = select_samples(manifest, scope, condition, data.get("sample_ids"))
-    required = [artifact for item in selected for artifact in METRICS[item].inputs]
-    context = next((item for item in contexts
-                    if set(required) - MODEL_INPUTS <= set(item["artifacts"])), None)
-    has_task = any(METRICS[item].family in TASK_FAMILIES for item in selected)
-    if context is None and (has_task or "contexts" in capabilities):
-        requested_outputs = ", ".join(sorted(set(required) - MODEL_INPUTS))
+    task_ids = [key for key in selected if METRICS[key].family in TASK_FAMILIES]
+    task = next((family for family in manifest["protocol"]["allowed_metrics"]
+                 if family in TASK_FAMILIES), None)
+    mode, override = task_request(data, task)
+    contexts = [item for item in contexts if "fused_image" in item["artifacts"]
+                and "fused_image" not in item["inputs"]]
+    if not contexts and "contexts" in capabilities:
         raise RunInputError(f"No native context compatible with {manifest['dataset_id']} and its ordered classes "
-                            f"can produce the requested artifacts: {requested_outputs}")
+                            "can produce fused_image")
+    artifact = DOWNSTREAM_ARTIFACTS.get(task)
+    native_context = next((item for item in contexts if artifact in item["artifacts"]), None)
+    context = native_context or next(iter(contexts), None)
+    cascade = None
+    skipped = {}
+    if task_ids and (mode == "cascade" or override is not None or native_context is None):
+        try:
+            if mode == "native":
+                raise MissingDownstream(f"No compatible native {task} context")
+            cascade = resolve_downstream(settings, store, manifest, task, override, device)
+        except MissingDownstream as error:
+            if data.get("metrics") is not None or mode != "auto" or override is not None:
+                return None, {key: str(error) for key in task_ids}
+            skipped = {key: str(error) for key in task_ids}
+            selected = [key for key in selected if key not in skipped]
     description = context or capabilities
-    native = Provider(model_id, tuple(description["artifacts"]), tuple(description["inputs"]))
-    plan = plan_artifacts(required, (native,), sources=MODEL_INPUTS | set(native.inputs))
+    native_artifacts = tuple(item for item in description["artifacts"]
+                             if item == "fused_image" or (native_context and not cascade))
+    native = Provider(model_id, native_artifacts, tuple(description["inputs"]))
+    providers = [native]
+    if cascade:
+        providers.append(Provider(cascade["model_id"], (artifact,), ("fused_image",)))
+    required = [artifact for item in selected for artifact in METRICS[item].inputs]
+    plan = plan_artifacts(required, providers, sources=MODEL_INPUTS | set(native.inputs))
+    has_task = any(METRICS[item].family in TASK_FAMILIES for item in selected)
     auxiliary_sha = _prepare_samples(settings, manifest, samples, native.inputs, has_task, seed)
     unavailable = probe_metrics(selected, device, cache_dir=settings.iqa_cache)
     if unavailable:
@@ -185,10 +226,16 @@ def preview_run(settings, store, data):
         "metrics": metrics_metadata(selected), "metric_runtime": library_versions(selected), "plan": plan,
         "iqa_assets": iqa_assets,
         "context": context,
+        "downstream": cascade, "skipped_metrics": skipped,
         "task_protocol": {
             "classes": manifest["protocol"]["classes"], "ignore_ids": manifest["protocol"]["ignore_ids"],
             "exclude_from_mean": MEAN_EXCLUSIONS.get(manifest["dataset_id"], []),
-            "source": "native", "weight_sha256": package["weight_sha256"],
+            **({
+                "source": "cascade", "weight_source": cascade["weight_source"],
+                "model_id": cascade["model_id"], "weight_sha256": cascade["model"]["weight_sha256"],
+                "config_sha256": cascade["model"]["code_sha256"],
+                "image": cascade["image"], "device": device,
+            } if cascade else {"source": "native", "weight_sha256": package["weight_sha256"]}),
         } if has_task else None,
         "auxiliary_manifest_sha256": auxiliary_sha,
     }, {}
@@ -225,9 +272,14 @@ def create_app(settings=None):
 
     @app.post("/api/runs/preview")
     def preview():
-        snapshot, unavailable = preview_run(settings, store, _body())
+        data = _body()
+        snapshot, unavailable = preview_run(settings, store, data)
         if snapshot is None:
-            return jsonify(error="Requested metrics are unavailable", unavailable=unavailable), 422
+            manifest = load_manifest(settings, data.get("dataset_id"))
+            available = [key for key in _chosen_metrics(manifest, {"metrics": None})
+                         if key not in unavailable and METRICS[key].family not in TASK_FAMILIES]
+            return jsonify(error="Requested metrics are unavailable", unavailable=unavailable,
+                           available_metrics=available), 422
         key = _digest(snapshot)
         store.put(previews, key, snapshot=snapshot)
         return jsonify(
@@ -235,6 +287,7 @@ def create_app(settings=None):
             metrics=snapshot["metrics"], device=snapshot["device"], scope=snapshot["scope"],
             condition=snapshot["condition"], manifest_sha256=snapshot["manifest_sha256"],
             context=snapshot["context"], task_protocol=snapshot["task_protocol"],
+            skipped_metrics=snapshot["skipped_metrics"],
             auxiliary_manifest_sha256=snapshot["auxiliary_manifest_sha256"],
         )
 
@@ -251,6 +304,8 @@ def create_app(settings=None):
             if load_manifest(settings, snapshot["dataset_id"])["manifest_sha256"] != snapshot["manifest_sha256"]:
                 raise RunInputError("Dataset manifest changed after preview")
             verify_package(settings, snapshot["model"])
+            if snapshot.get("downstream"):
+                verify_package(settings, snapshot["downstream"]["model"])
             record = store.submit(uuid4().hex, request_key, frozen)
         if record["preview_id"] != preview_id:
             return jsonify(error="Idempotency-Key was used for a different preview"), 409

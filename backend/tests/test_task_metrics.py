@@ -132,10 +132,21 @@ class SegmentationTests(unittest.TestCase):
         self.assertEqual(summary["valid_pixels"], 3)
         self.assertEqual(summary["correct_pixels"], 2)
         self.assertEqual(summary["miou"], 0.75)
+        self.assertEqual(summary["scored_class_count"], 2)
         self.assertEqual(summary["class_rows"][13]["iou"], 0.0)
         self.assertFalse(summary["class_rows"][13]["in_mean"])
         self.assertIsNone(summary["class_rows"][14]["iou"])
         json.dumps(summary, allow_nan=False)
+
+    def test_bicycle_unpredicted_already_has_no_mean_weight(self):
+        self.save_masks([[0, 1, 0]], [[0, 1, 1]])
+        matrix = segmentation_confusion(self.prediction, self.label, class_count=15)
+        classes = [str(class_id) for class_id in range(15)]
+        raw = segmentation_summary([matrix], classes)
+        corrected = segmentation_summary([matrix], classes, exclude_from_mean=(13,))
+        self.assertEqual(raw["scored_class_count"], corrected["scored_class_count"])
+        self.assertEqual(raw["miou"], corrected["miou"])
+        self.assertIsNone(corrected["class_rows"][13]["iou"])
 
     def test_aggregate_counts_before_division_and_handle_empty_union(self):
         good = np.array([[1, 0], [0, 0]])
