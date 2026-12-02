@@ -8,6 +8,7 @@ from flask import Flask, jsonify, request, send_file
 from .auxiliary_assets import attach_auxiliary_inputs, load_auxiliary_manifest, stage_auxiliary_input
 from .datasets import _digest
 from .downstream import MissingDownstream, resolve_downstream, task_request
+from .history import RunHistory, run_item
 from .metrics import METRICS, TASK_FAMILIES, iqa_resource_paths, probe_metrics
 from .model_runner import (
     DOWNSTREAM_ARTIFACTS, MODEL_INPUTS, RunnerError, describe_model, probe_device,
@@ -18,13 +19,11 @@ from .run_inputs import (
     package_paths, select_samples, stage_asset, stage_sample, text_field, verify_package,
 )
 from .run_plan import Provider, plan_artifacts
-from .run_store import RunStore, models, previews, runs
+from .run_store import RunStore, models, previews
+from .review import Review
+from .workbench import workbench_blueprint
 
 
-CSV_FILES = {
-    "samples": "samples.csv", "summary": "summary.csv", "classes": "classes.csv",
-    "detection-matches": "detection-matches.csv", "confusion-matrix": "confusion-matrix.csv",
-}
 PROTOCOL_VERSION = 3
 MEAN_EXCLUSIONS = {"fmb": [13]}
 
@@ -251,7 +250,9 @@ def _body():
 def create_app(settings=None):
     settings = settings or Settings.from_env()
     store = RunStore(settings.state_root / "runs.sqlite3")
-    app = Flask(__name__)
+    history = RunHistory(store, settings.state_root, settings.history_sources)
+    app = Flask(__name__, static_folder=None)
+    app.register_blueprint(workbench_blueprint(settings, history))
 
     @app.errorhandler(ValueError)
     @app.errorhandler(RunnerError)
@@ -313,21 +314,15 @@ def create_app(settings=None):
 
     @app.get("/api/runs/<run_id>")
     def status(run_id):
-        record = store.get(runs, run_id)
+        source = request.args.get("source", "main")
+        record = history.get(source, run_id)
         if record is None:
             return jsonify(error="Unknown run"), 404
-        return jsonify(**{key: record[key] for key in (
-            "id", "status", "created_at", "updated_at", "result",
-        )})
+        return jsonify(run_item(source, record))
 
     @app.get("/api/runs/<run_id>/csv/<name>")
     def download(run_id, name):
-        record = store.get(runs, run_id)
-        result = record["result"] if record else None
-        filename = CSV_FILES.get(name)
-        if not filename or not result or filename not in result.get("csv", []):
-            return jsonify(error="CSV is not available"), 404
-        return send_file(settings.state_root.resolve() / "runs" / run_id / filename,
-                         as_attachment=True, download_name=filename, mimetype="text/csv")
+        path = Review(settings, history, request.args.get("source", "main"), run_id).csv_path(name)
+        return send_file(path, as_attachment=True, download_name=path.name, mimetype="text/csv")
 
     return app

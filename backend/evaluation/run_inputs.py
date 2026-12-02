@@ -25,6 +25,7 @@ class Settings:
     cuda_image: str = "ivif-evaluation-runtime:cuda"
     auxiliary_root: Path | None = None
     downstream_defaults: Path | None = None
+    history_sources: Path | None = None
 
     @classmethod
     def from_env(cls):
@@ -34,10 +35,12 @@ class Settings:
         )]
         auxiliary = os.getenv("IVIF_AUX_ROOT")
         defaults = os.getenv("IVIF_DOWNSTREAM_DEFAULTS")
+        history = os.getenv("IVIF_HISTORY_SOURCES")
         return cls(*paths, os.getenv("IVIF_CPU_IMAGE", cls.cpu_image),
                    os.getenv("IVIF_CUDA_IMAGE", cls.cuda_image),
                    Path(auxiliary).resolve() if auxiliary else None,
-                   Path(defaults).resolve() if defaults else None)
+                   Path(defaults).resolve() if defaults else None,
+                   Path(history).resolve() if history else None)
 
     def runtime_images(self, kind):
         prefix, tag = {

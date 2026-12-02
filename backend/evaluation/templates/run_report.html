@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:">
+<title>IVIF · {{ run.model_name }} · {{ run.dataset_id | upper }}</title>
+<style>
+body{font:15px/1.55 system-ui,sans-serif;color:#16283e;background:#f3f6fa;margin:0;padding:clamp(1rem,4vw,3rem)}
+main{max-width:1120px;margin:auto}header,section{background:white;border:1px solid #dce5ef;border-radius:14px;padding:1.4rem;margin-bottom:1rem}
+h1,h2,h3{line-height:1.2;margin:0 0 .8rem}h1{font-size:2rem}h2{font-size:1.3rem}h3{font-size:1rem}
+p{margin:.6rem 0}dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.35rem 1rem}
+dd{margin:0;overflow-wrap:anywhere}dt,small,figcaption{color:#4b5c72}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,td{padding:.45rem .7rem;border-bottom:1px solid #e4ebf3;text-align:left;white-space:nowrap}th{background:#edf3fa}
+.scroll{overflow-x:auto}.pictures{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:.8rem}figure{margin:0}img{width:100%;background:#152239;border-radius:7px}article+article{margin-top:1.25rem}
+@media print{body{background:white;padding:0}header,section{break-inside:avoid}.scroll{overflow:visible}}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <p>IVIF 评测报告</p>
+  <h1>{{ run.model_name }} · {{ run.dataset_id | upper }}</h1>
+  <dl>
+    <dt>运行编号</dt><dd>{{ run.source }}/{{ run.id }}</dd>
+    <dt>状态</dt><dd>{{ run.status }}</dd>
+    <dt>范围</dt><dd>{{ run.scope }}{% if run.condition %} · {{ run.condition }}{% endif %}</dd>
+    <dt>计划样本</dt><dd>{{ run.planned_count }}</dd>
+    <dt>推理设备</dt><dd>{{ run.device }}</dd>
+    <dt>随机种子</dt><dd>{{ run.seed }}</dd>
+    <dt>清单 SHA-256</dt><dd>{{ run.manifest_sha256 }}</dd>
+    <dt>融合权重 SHA-256</dt><dd>{{ run.model_sha256 or '无独立权重' }}</dd>
+    {% if run.task_protocol %}
+    <dt>任务路径</dt><dd>{{ run.task_protocol.source }} · {{ run.task_protocol.get('weight_source', 'native') }}</dd>
+    <dt>任务权重 SHA-256</dt><dd>{{ run.task_protocol.weight_sha256 or '无独立权重' }}</dd>
+    {% if run.task_protocol.get('config_sha256') %}
+    <dt>下游配置摘要</dt><dd>{{ run.task_protocol.config_sha256 }}</dd>
+    {% endif %}
+    <dt>忽略标签 / 均值排除</dt><dd>{{ run.task_protocol.ignore_ids }} / {{ run.task_protocol.exclude_from_mean }}</dd>
+    {% endif %}
+  </dl>
+</header>
+<section>
+  <h2>指标汇总</h2>
+  <div class="scroll"><table>
+    <thead><tr><th>指标</th><th>条件</th><th>分数</th><th>成功 / 计划</th><th>失败</th><th>未定义</th><th>无穷</th><th>真值框</th><th>有效像素</th><th>计分类别</th><th>设备</th></tr></thead>
+    <tbody>
+    {% for row in run.rows %}
+      <tr><th scope="row">{{ row.metric }}</th><td>{{ row.condition or '总体' }}</td><td>{{ row.mean if row.mean is not none else '—' }}</td><td>{{ row.success_count }} / {{ row.planned_count }}</td><td>{{ row.failed_count }}</td><td>{{ row.undefined_count }}</td><td>{{ row.infinite_count }}</td><td>{{ row.target_count if row.get('target_count') is not none else '—' }}</td><td>{{ row.valid_pixels if row.get('valid_pixels') is not none else '—' }}</td><td>{{ row.scored_class_count if row.get('scored_class_count') is not none else '—' }}</td><td>{{ row.device }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  <p><small>排名按指标和条件计算。共同样本、计分协议及分母一致，且结果完整有限时可进入同组。原生任务与级联任务各自排名。</small></p>
+</section>
+{% for family, task in run.tasks.items() %}
+<section>
+  <h2>{{ '逐类检测' if family == 'detection' else '逐类分割' }}</h2>
+  {% set columns = ('class_id', 'class_name', 'target_count', 'prediction_count', 'ap50', 'ap50_95', 'tp', 'fp', 'fn') if family == 'detection' else ('class_id', 'class_name', 'target_count', 'prediction_count', 'intersection', 'union', 'iou', 'in_mean') %}
+  <div class="scroll"><table><thead><tr>{% for key in columns %}<th>{{ key }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for row in task.class_rows %}<tr>{% for key in columns %}<td>{{ row[key] if row[key] is not none else '—' }}</td>{% endfor %}</tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+{% endfor %}
+{% if figures %}
+<section>
+  <h2>样本证据</h2>
+  {% for detail, images in figures %}
+  <article>
+    <h3>{{ detail.sample_id }}{% if detail.condition %} · {{ detail.condition }}{% endif %}</h3>
+    <div class="pictures">
+    {% for image in images %}
+      <figure>
+        {% if image.src %}<img src="{{ image.src }}" alt="{{ image.title }} {{ detail.sample_id }}">{% else %}<p>{{ image.error }}</p>{% endif %}
+        <figcaption>{{ image.title }}</figcaption>
+      </figure>
+    {% endfor %}
+    </div>
+    {% if detail.task == 'detection' %}<p>绿框为真值，橙框为预测。真值 {{ detail.targets | length }} 个，预测 {{ detail.predictions | length }} 个。</p>{% endif %}
+  </article>
+  {% endfor %}
+</section>
+{% endif %}
+</main>
+</body>
+</html>

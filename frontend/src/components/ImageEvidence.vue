@@ -1,0 +1,138 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { Crosshair, ImageOff, Minus, Plus, RotateCcw } from 'lucide-vue-next'
+import { metricName, number, runApi, statusName } from '../lib'
+import type { Box, Evidence, Run } from '../lib'
+
+const props = defineProps<{ run: Pick<Run, 'id' | 'source'>; evidence: Evidence }>()
+const panels = [{ kind: 'infrared', title: '红外' }, { kind: 'visible', title: '可见光' }, { kind: 'fused_image', title: '融合图' }]
+const zoom = ref(1)
+const x = ref(0)
+const y = ref(0)
+const showTargets = ref(true)
+const showPredictions = ref(true)
+const markMatches = ref(false)
+const mask = ref<'none' | 'segmentation_mask' | 'label'>('segmentation_mask')
+const opacity = ref(.50)
+let pointer: { id: number; x: number; y: number } | null = null
+const broken = ref<Record<string, boolean>>({})
+const source = (kind: string) => runApi(props.run, '/assets/' + kind, { sample_key: props.evidence.sample_key })
+const has = (kind: string) => props.evidence.assets[kind]?.status === 'ok' && !broken.value[kind]
+const visibleMask = computed(() => mask.value !== 'none' && has(mask.value) ? mask.value : null)
+const transform = computed(() => `translate(${x.value * 100}%, ${y.value * 100}%) scale(${zoom.value})`)
+const matches = computed(() => props.evidence.matches.reduce((counts, item) => {
+  counts[item.status] = (counts[item.status] || 0) + 1
+  return counts
+}, {} as Record<string, number>))
+const aspect = computed(() => `${props.evidence.width || 4} / ${props.evidence.height || 3}`)
+const truthMatch = computed(() => Object.fromEntries(props.evidence.matches.filter(item => item.target_index !== '')
+  .map(item => [Number(item.target_index), item.status.toUpperCase()])))
+const predictedMatch = computed(() => Object.fromEntries(props.evidence.matches.filter(item => item.prediction_index !== '')
+  .map(item => [Number(item.prediction_index), item.status.toUpperCase()])))
+
+watch(() => props.evidence.sample_key, () => { reset(); broken.value = {} })
+function reset() { zoom.value = 1; x.value = 0; y.value = 0 }
+function pan(dx: number, dy: number) {
+  const limit = (zoom.value - 1) / 2
+  x.value = Math.min(limit, Math.max(-limit, x.value + dx))
+  y.value = Math.min(limit, Math.max(-limit, y.value + dy))
+}
+function zoomBy(amount: number) {
+  zoom.value = Math.max(1, Math.min(4, Math.round((zoom.value + amount) * 10) / 10))
+  pan(0, 0)
+}
+function begin(event: PointerEvent) {
+  if (zoom.value === 1 || event.button !== 0) return
+  pointer = { id: event.pointerId, x: event.clientX, y: event.clientY }
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+}
+function move(event: PointerEvent) {
+  if (!pointer || pointer.id !== event.pointerId) return
+  const frame = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  pan((event.clientX - pointer.x) / frame.width, (event.clientY - pointer.y) / frame.height)
+  pointer = { id: event.pointerId, x: event.clientX, y: event.clientY }
+}
+function keyboard(event: KeyboardEvent) {
+  const shifts: Record<string, [number, number]> = { ArrowLeft: [-.05, 0], ArrowRight: [.05, 0], ArrowUp: [0, -.05], ArrowDown: [0, .05] }
+  if (event.key in shifts) { event.preventDefault(); pan(...shifts[event.key]) }
+  if (event.key === '+' || event.key === '=') { event.preventDefault(); zoomBy(.5) }
+  if (event.key === '-') { event.preventDefault(); zoomBy(-.5) }
+  if (event.key === '0') reset()
+}
+function rect(box: Box) {
+  const [x1, y1, x2, y2] = box.xyxy
+  const { width, height } = props.evidence
+  return { left: x1 / width * 100 + '%', top: y1 / height * 100 + '%',
+    width: (x2 - x1) / width * 100 + '%', height: (y2 - y1) / height * 100 + '%' }
+}
+</script>
+
+<template>
+  <div class="viewer-toolbar toolbar">
+    <span class="muted small"><Crosshair :size="16"/> 联动查看</span>
+    <div class="zoom-controls">
+      <button class="button icon-button" title="缩小" aria-label="缩小" :disabled="zoom === 1" @click="zoomBy(-.5)"><Minus :size="16"/></button>
+      <output aria-label="缩放比例">{{ Math.round(zoom * 100) }}%</output>
+      <button class="button icon-button" title="放大" aria-label="放大" :disabled="zoom === 4" @click="zoomBy(.5)"><Plus :size="16"/></button>
+      <button class="button icon-button" title="重置视图" aria-label="重置视图" @click="reset"><RotateCcw :size="16"/></button>
+    </div>
+    <span class="muted small viewer-dimensions">{{ evidence.width }} × {{ evidence.height }}</span>
+  </div>
+  <div class="viewer-panels">
+    <figure v-for="panel in panels" :key="panel.kind">
+      <figcaption>{{ panel.title }}</figcaption>
+      <div class="viewport" :style="{ aspectRatio: aspect }"
+        :class="{ pannable: zoom > 1 }" :tabindex="has(panel.kind) ? 0 : undefined"
+        :aria-label="panel.title + '，加减键缩放，方向键平移'"
+        @pointerdown="begin" @pointermove="move" @pointerup="pointer = null" @pointercancel="pointer = null" @keydown="keyboard">
+        <div v-if="has(panel.kind)" class="view-layer" :style="{ transform }">
+          <img :src="source(panel.kind)" :alt="panel.title + ' ' + evidence.sample_id" draggable="false" @error="broken[panel.kind] = true">
+          <template v-if="panel.kind === 'fused_image'">
+            <img v-if="evidence.task === 'segmentation' && visibleMask" class="mask-layer" :src="source(visibleMask)"
+              :alt="visibleMask === 'label' ? '真值掩码' : '预测掩码'" :style="{ opacity }" draggable="false" @error="broken[visibleMask] = true">
+            <template v-if="evidence.task === 'detection'">
+              <template v-if="showTargets">
+                <div v-for="(box, index) in evidence.targets" :key="'t' + index" class="box target" :style="rect(box)">
+                  <span v-if="markMatches">{{ truthMatch[index] || '真值' }} · {{ evidence.classes[box.class_id] || box.class_id }}</span>
+                </div>
+              </template>
+              <template v-if="showPredictions">
+                <div v-for="(box, index) in evidence.predictions" :key="'p' + index" class="box prediction" :style="rect(box)">
+                  <span v-if="markMatches">{{ predictedMatch[index] || '预测' }} · {{ evidence.classes[box.class_id] || box.class_id }}</span>
+                </div>
+              </template>
+            </template>
+          </template>
+        </div>
+        <div v-else class="image-placeholder"><ImageOff :size="22"/><span>{{ evidence.assets[panel.kind]?.error || '图像不可用' }}</span></div>
+      </div>
+    </figure>
+  </div>
+  <div v-if="evidence.task === 'detection'" class="toolbar overlay-toolbar">
+    <label class="check-line truth-label"><input type="checkbox" v-model="showTargets"> 真值框 · {{ evidence.targets.length }}</label>
+    <label class="check-line prediction-label"><input type="checkbox" v-model="showPredictions"> 预测框 · {{ evidence.predictions.length }}</label>
+    <label class="check-line"><input type="checkbox" v-model="markMatches"> 标记 TP / FP / FN</label>
+    <span class="tag">TP {{ matches.tp || 0 }} · FP {{ matches.fp || 0 }} · FN {{ matches.fn || 0 }}</span>
+    <span v-if="!has('label')" class="muted small">真值框 · {{ evidence.assets.label?.error || '不可用' }}</span>
+    <span v-if="!has('detections')" class="muted small">预测框 · {{ evidence.assets.detections?.error || '不可用' }}</span>
+  </div>
+  <template v-if="evidence.task === 'segmentation'">
+    <div class="toolbar overlay-toolbar">
+      <label>分割叠加<select v-model="mask">
+        <option value="none">关闭叠加</option><option value="segmentation_mask" :disabled="!has('segmentation_mask')">预测掩码</option>
+        <option value="label" :disabled="!has('label')">真值掩码</option>
+      </select></label>
+      <label>叠加透明度 <input type="range" min="0" max="1" step=".05" v-model.number="opacity"></label>
+      <p v-if="!has('label')" class="muted small">真值掩码 · {{ evidence.assets.label?.error || '不可用' }}</p>
+      <p v-if="!has('segmentation_mask')" class="muted small">预测掩码 · {{ evidence.assets.segmentation_mask?.error || '不可用' }}</p>
+    </div>
+    <details><summary>类别图例</summary><div class="inline-tags">
+      <span v-for="(name, index) in evidence.classes" :key="index" class="tag"><i class="color-dot" :style="{ background: evidence.palette[index] }"/>{{ index }} · {{ name }}</span>
+    </div></details>
+  </template>
+  <details class="sample-score-detail"><summary>该样本的指标状态</summary>
+    <div class="table-scroll"><table><thead><tr><th>指标</th><th>分数</th><th>状态</th><th>原因</th></tr></thead>
+      <tbody><tr v-for="row in evidence.scores" :key="row.metric"><td>{{ metricName(row.metric) }}</td><td>{{ number(row.score) }}</td><td>{{ statusName[row.status] || row.status }}</td><td class="wrap-cell">{{ row.reason || '—' }}</td></tr></tbody>
+    </table></div>
+  </details>
+</template>

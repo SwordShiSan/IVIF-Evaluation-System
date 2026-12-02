@@ -1,0 +1,242 @@
+"""Read normalized metrics and verified evidence from a published run."""
+
+from base64 import b64encode
+import csv
+from hashlib import sha256
+from io import BytesIO
+import json
+from math import isfinite
+
+from PIL import Image, ImageDraw, ImageOps
+
+from .history import run_item
+from .run_inputs import RunInputError, checked_path
+from .task_metrics import _boxes
+
+
+CSV_FILES = {
+    "samples": "samples.csv", "summary": "summary.csv", "classes": "classes.csv",
+    "detection-matches": "detection-matches.csv", "confusion-matrix": "confusion-matrix.csv",
+}
+PALETTE = ("#727f91", "#35c486", "#ffad51", "#a78bfa", "#38bdf8", "#fb7185", "#f2d055",
+           "#69d8ee", "#f472b6", "#5891ff", "#c084fc", "#46deb8", "#ee6b55", "#cbdf6e", "#c59a72")
+COUNTS = frozenset({
+    "planned_count", "success_count", "failed_count", "undefined_count", "infinite_count",
+    "finite_count", "evaluated_count", "target_count", "valid_pixels", "scored_class_count",
+})
+ASSET_KINDS = ("infrared", "visible", "fused_image", "detections", "segmentation_mask", "label")
+
+
+class ReviewError(ValueError):
+    def __init__(self, code, message, status=404):
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+
+def finite(value):
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if isfinite(number) else None
+
+
+def class_palette(protocol):
+    return {str(index): PALETTE[index % len(PALETTE)]
+            for index in range(len(protocol.get("classes", [])))}
+
+
+class Review:
+    def __init__(self, settings, history, source, run_id):
+        record = history.get(source, run_id)
+        if record is None:
+            raise ReviewError("run_not_found", "运行不存在")
+        self.record = record
+        self.info = run_item(source, record)
+        self.snapshot = record["snapshot"]
+        self.samples = {sample["sample_key"]: sample for sample in self.snapshot["samples"]}
+        self.assets_root = settings.data_root
+        self.runs_root = history.roots[source] / "runs"
+        self.index = None
+
+    def directory(self):
+        if self.record["status"] in ("QUEUED", "RUNNING"):
+            raise ReviewError("not_published", "运行结果尚未发布", 409)
+        try:
+            return checked_path(self.runs_root, self.info["id"], directory=True)
+        except RunInputError as error:
+            raise ReviewError("result_missing", "运行没有发布结果") from error
+
+    def path(self, filename):
+        try:
+            return checked_path(self.directory(), filename)
+        except RunInputError as error:
+            raise ReviewError("result_missing", f"缺少结果文件 {filename}") from error
+
+    def csv_path(self, name):
+        filename = CSV_FILES.get(name)
+        if not filename or filename not in (self.record["result"] or {}).get("csv", []):
+            raise ReviewError("csv_missing", "CSV 不可用")
+        return self.path(filename)
+
+    def csv_rows(self, name):
+        with self.csv_path(name).open(encoding="utf-8-sig", newline="") as stream:
+            for row in csv.DictReader(stream):
+                yield {key: (int(value) if key in COUNTS and value else None) if key in COUNTS
+                       else finite(value) if key in ("score", "mean") else value
+                       for key, value in row.items()}
+
+    def task(self):
+        if not self.snapshot.get("task_protocol"):
+            return {}
+        document = json.loads(self.path("task-results.json").read_bytes())
+        return document
+
+    def summary(self):
+        task = {}
+        for key, value in self.task().items():
+            task[key] = {field: item for field, item in value.items() if field != "samples"}
+        rows = list(self.csv_rows("summary"))
+        for row in rows:
+            details = task.get(row["family"], {})
+            for key in ("evaluated_count", "target_count", "valid_pixels"):
+                if row.get(key) is None and key in details:
+                    row[key] = details[key]
+            if row.get("scored_class_count") is None and row["family"] == "segmentation":
+                row["scored_class_count"] = sum(item["in_mean"] for item in details.get("class_rows", []))
+        return self.info | {
+            "rows": rows, "tasks": task, "metrics": self.snapshot["metrics"],
+            "manifest_sha256": self.snapshot["manifest_sha256"],
+            "dataset_version": self.snapshot["dataset_version"],
+            "seed": self.snapshot["seed"], "metric_runtime": self.snapshot["metric_runtime"],
+            "model_sha256": self.snapshot["model"]["weight_sha256"],
+            "protocol_version": self.snapshot["protocol_version"],
+        }
+
+    def artifact_index(self):
+        if self.index is None:
+            self.index = json.loads(self.path("artifacts.json").read_bytes())
+        return self.index
+
+    def sample(self, key):
+        sample = self.samples.get(key)
+        if sample is None:
+            raise ReviewError("sample_not_found", "运行快照中没有该样本")
+        return sample
+
+    def asset(self, sample, kind):
+        if kind not in ASSET_KINDS:
+            raise ReviewError("asset_kind", "资产类型不可用")
+        if kind in ("visible", "infrared", "label"):
+            root, asset = self.assets_root, sample.get(kind)
+        else:
+            root = self.directory()
+            asset = self.artifact_index().get(sample["sample_key"], {}).get("artifacts", {}).get(kind)
+        if not asset:
+            raise ReviewError("asset_missing", "该样本没有此资产")
+        try:
+            if ":" in asset["path"]:
+                raise RunInputError("Invalid asset path")
+            path = checked_path(root, asset["path"])
+            with path.open("rb") as stream:
+                raw = stream.read(64 * 1024 * 1024 + 1)
+        except (RunInputError, OSError) as error:
+            raise ReviewError("asset_missing", "已登记资产不可读取") from error
+        if len(raw) > 64 * 1024 * 1024:
+            raise ReviewError("asset_large", "资产大于展示限制", 413)
+        if sha256(raw).hexdigest() != asset["sha256"]:
+            raise ReviewError("asset_changed", "资产摘要与冻结记录不符", 409)
+        return raw
+
+    def boxes(self, raw, sample, *, predictions):
+        visible = sample.get("visible") or {}
+        protocol = self.snapshot.get("task_protocol") or {}
+        try:
+            rows = json.loads(raw) if predictions else sample["label"]["boxes"]
+            _boxes(rows, len(protocol.get("classes", [])), predictions=predictions,
+                   image_size=(visible["width"], visible["height"]))
+        except (ValueError, TypeError, KeyError) as error:
+            raise ReviewError("invalid_detection", "检测框格式、坐标或类别无效", 422) from error
+        return rows
+
+    def evidence(self, key):
+        sample = self.sample(key)
+        self.directory()
+        target = sample.get("label")
+        task = self.snapshot.get("task_protocol") or {}
+        family = next(iter(self.task()), "")
+        palette = class_palette(task)
+        items = {}
+        targets, predictions = [], []
+        names = ["infrared", "visible", "fused_image"]
+        if target:
+            names.append("label")
+        if family:
+            names.append("detections" if family == "detection" else "segmentation_mask")
+        for kind in names:
+            try:
+                raw = self.asset(sample, kind)
+                if kind == "label" and "boxes" in target:
+                    targets = self.boxes(raw, sample, predictions=False)
+                if kind == "detections":
+                    predictions = self.boxes(raw, sample, predictions=True)
+                items[kind] = {"status": "ok"}
+            except ReviewError as error:
+                items[kind] = {"status": error.code, "error": str(error)}
+        matches = [row for row in self.csv_rows("detection-matches") if row["sample_key"] == key] if family == "detection" else []
+        visible = sample["visible"] or {}
+        return {
+            "sample_key": key, "sample_id": sample["sample_id"], "condition": sample.get("condition"),
+            "width": visible.get("width"), "height": visible.get("height"), "assets": items,
+            "task": family, "classes": task.get("classes", []), "palette": palette,
+            "targets": targets, "predictions": predictions, "matches": matches,
+            "scores": [row for row in self.csv_rows("samples") if row["sample_key"] == key],
+        }
+
+
+def image_bytes(raw, *, palette=None, ignore=()):
+    try:
+        with Image.open(BytesIO(raw)) as image:
+            if image.format not in ("PNG", "JPEG", "BMP", "TIFF", "WEBP"):
+                raise ReviewError("invalid_image", "图像格式不支持", 422)
+            if palette is not None:
+                if image.mode not in ("L", "P"):
+                    raise ReviewError("invalid_mask", "掩码不包含单通道类别 ID", 422)
+                # Copy the original IDs before installing the display palette.
+                output = Image.frombytes("P", image.size, image.tobytes())
+                colors = [0] * 768
+                for key, color in palette.items():
+                    index = int(key)
+                    if 0 <= index < 256:
+                        colors[index * 3:index * 3 + 3] = bytes.fromhex(color[1:])
+                output.putpalette(colors)
+                output.info["transparency"] = bytes(255 if str(i) in palette and i not in ignore else 0
+                                                    for i in range(256))
+            else:
+                output = image.convert("RGB")
+    except (OSError, Image.DecompressionBombError) as error:
+        raise ReviewError("invalid_image", "图像解码失败", 422) from error
+    buffer = BytesIO()
+    output.save(buffer, "PNG")
+    return buffer.getvalue()
+
+
+def report_image(review, sample, detail, kind):
+    palette = detail["palette"] if detail["task"] == "segmentation" and kind in ("label", "segmentation_mask") else None
+    raw = image_bytes(review.asset(sample, kind), palette=palette,
+                      ignore=(review.snapshot.get("task_protocol") or {}).get("ignore_ids", ()))
+    with Image.open(BytesIO(raw)) as decoded:
+        image = decoded.convert("RGBA")
+    image = ImageOps.contain(image, (720, 480), Image.Resampling.NEAREST if palette else Image.Resampling.LANCZOS)
+    if kind == "fused_image" and detail["task"] == "detection":
+        draw = ImageDraw.Draw(image)
+        ratio_x = image.width / detail["width"]
+        ratio_y = image.height / detail["height"]
+        for boxes, color in ((detail["targets"], "#32ebac"), (detail["predictions"], "#ff885e")):
+            for box in boxes:
+                x1, y1, x2, y2 = box["xyxy"]
+                draw.rectangle((x1 * ratio_x, y1 * ratio_y, x2 * ratio_x, y2 * ratio_y), outline=color, width=2)
+    buffer = BytesIO()
+    image.save(buffer, "PNG", optimize=True)
+    return "data:image/png;base64," + b64encode(buffer.getvalue()).decode("ascii")

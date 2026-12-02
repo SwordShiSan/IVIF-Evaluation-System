@@ -1,0 +1,121 @@
+<script setup lang="ts">
+import { computed, onMounted, ref, watch } from 'vue'
+import { ArrowDown, ArrowUp, GitCompareArrows, X } from 'lucide-vue-next'
+import { api, datasetsName, errorText, familyName, metricName, number, post, query, runPath, sourceName, statusName, taskName, weightName } from '../lib'
+import type { ComparedRun, Dataset, Metric, Run, RunPage } from '../lib'
+
+const rows = ref<Run[]>([])
+const selected = ref<Run[]>([])
+const selectedMetric = ref('')
+const condition = ref('')
+const dataset = ref('')
+const datasets = ref<Dataset[]>([])
+const sources = ref<string[]>([])
+const source = ref('')
+const offset = ref(0)
+const more = ref(false)
+const metrics = ref<Metric[]>([])
+const result = ref<{ runs: ComparedRun[]; higher_better: boolean } | null>(null)
+const busy = ref(false)
+const loading = ref(true)
+const error = ref('')
+const loadError = ref('')
+const key = (run: Pick<Run, 'source' | 'id'>) => run.source + '/' + run.id
+const conditions = computed(() => [...new Set(datasets.value.flatMap(item =>
+  Object.values(item.scopes).flatMap(scope => Object.keys(scope.conditions || {}))))])
+const selectedMetricInfo = computed(() => metrics.value.find(item => item.id === selectedMetric.value))
+const selectionKey = computed(() => JSON.stringify([selected.value.map(key), selectedMetric.value, condition.value]))
+
+onMounted(async () => {
+  try {
+    const [metricResult, catalog] = await Promise.all([
+      api<{ metrics: Metric[] }>('/api/metrics'), api<{ datasets: Dataset[] }>('/api/datasets'),
+    ])
+    metrics.value = metricResult.metrics
+    datasets.value = catalog.datasets
+    selectedMetric.value = metrics.value[0]?.id || ''
+  } catch (cause) { error.value = errorText(cause) }
+})
+watch([dataset, source], () => { offset.value = 0 }, { flush: 'sync' })
+watch([dataset, source, offset], async (_, __, cleanup) => {
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  loading.value = true
+  loadError.value = ''
+  try {
+    const page = await api<RunPage>(query('/api/runs', { dataset_id: dataset.value || undefined,
+      source: source.value || undefined, offset: offset.value, limit: 12 }), { signal: controller.signal })
+    rows.value = page.runs
+    sources.value = page.sources
+    more.value = page.has_more
+  } catch (cause) { if (!controller.signal.aborted) loadError.value = errorText(cause) }
+  finally { if (!controller.signal.aborted) loading.value = false }
+}, { immediate: true })
+watch(selectionKey, () => { result.value = null; error.value = '' }, { flush: 'sync' })
+
+function included(run: Run) { return selected.value.some(item => key(item) === key(run)) }
+function toggle(run: Run) {
+  if (included(run)) selected.value = selected.value.filter(item => key(item) !== key(run))
+  else if (selected.value.length < 8) selected.value = [...selected.value, run]
+}
+async function compare() {
+  busy.value = true
+  error.value = ''
+  const signature = selectionKey.value
+  try {
+    const data = await api<NonNullable<typeof result.value>>('/api/run-comparisons', post({
+      metric: selectedMetric.value, condition: condition.value,
+      runs: selected.value.map(({ id, source }) => ({ id, source })),
+    }))
+    if (signature === selectionKey.value) result.value = data
+  } catch (cause) { if (signature === selectionKey.value) error.value = errorText(cause) }
+  finally { busy.value = false }
+}
+</script>
+
+<template>
+  <div class="page-heading"><div><h1>结果比较</h1><p>并排查看分数、有效分母与权重来源，按兼容协议组排名。</p></div></div>
+  <div class="compare-grid">
+    <section class="card">
+      <div class="section-heading"><div class="section-icon"><GitCompareArrows :size="18"/></div><div><h2>选择运行</h2><p>可跨目录选择 2 至 8 条运行。</p></div></div>
+      <div class="fields">
+        <label>数据集<select v-model="dataset" aria-label="数据集"><option value="">全部数据集</option><option v-for="(name, id) in datasetsName" :key="id" :value="id">{{ name }}</option></select></label>
+        <label>来源<select v-model="source"><option value="">全部来源</option><option v-for="name in sources" :key="name" :value="name">{{ sourceName(name) }}</option></select></label>
+      </div>
+      <p v-if="loadError" class="notice error" role="alert">{{ loadError }}</p>
+      <p v-else-if="loading" role="status" class="muted">正在载入运行…</p>
+      <p v-else-if="!rows.length" class="muted">没有匹配的运行。</p>
+      <div v-else class="option-list">
+        <label v-for="run in rows" :key="key(run)" class="run-option">
+          <input type="checkbox" :checked="included(run)" :disabled="!included(run) && selected.length >= 8" @change="toggle(run)">
+          <span><strong>{{ run.model_name }}</strong><small>{{ datasetsName[run.dataset_id] }} {{ run.scope }} · {{ sourceName(run.source) }} · {{ run.id.slice(0, 8) }}</small></span>
+          <span class="pill" :data-state="run.status">{{ statusName[run.status] }}</span>
+        </label>
+      </div>
+      <div class="pagination"><button class="button outline" :disabled="offset === 0" @click="offset -= 12">上页</button><button class="button outline" :disabled="!more" @click="offset += 12">下页</button></div>
+    </section>
+    <section class="card compare-config">
+      <h2>比较配置</h2>
+      <label>指标<select v-model="selectedMetric" aria-label="指标"><option v-for="metric in metrics" :key="metric.id" :value="metric.id">{{ metricName(metric.id) }} · {{ familyName[metric.family] }}</option></select></label>
+      <label>条件<select v-model="condition"><option value="">总体</option><option v-for="value in conditions" :key="value" :value="value">{{ value }}</option></select></label>
+      <div class="inline-tags"><button v-for="run in selected" :key="key(run)" class="tag remove-tag" :aria-label="'移除 ' + run.model_name + ' ' + run.id.slice(0, 8)" @click="toggle(run)">{{ run.model_name }} · {{ run.id.slice(0, 6) }} <X :size="13"/></button></div>
+      <button class="button solid full" :disabled="selected.length < 2 || busy || !selectedMetric" @click="compare">{{ busy ? '比较中…' : '比较 ' + selected.length + ' 项运行' }}</button>
+      <p v-if="error" class="notice error" role="alert">{{ error }}</p>
+    </section>
+  </div>
+  <section v-if="result" class="card table-card spaced">
+    <div class="section-heading table-padding"><div>
+      <h2>{{ metricName(selectedMetric) }} <small class="muted">{{ condition || '总体' }}</small></h2>
+      <p class="direction"><component :is="result.higher_better ? ArrowUp : ArrowDown" :size="15"/> {{ result.higher_better ? '越高越好' : '越低越好' }} <span v-if="selectedMetricInfo">· {{ familyName[selectedMetricInfo.family] }}</span></p>
+    </div></div>
+    <div class="table-scroll"><table><thead><tr><th>运行</th><th>分数</th><th>成功 / 计划</th><th>任务与权重</th><th>组内排名</th><th>比较说明</th></tr></thead>
+      <tbody><tr v-for="row in result.runs" :key="key(row)">
+        <td><RouterLink class="table-title" :to="runPath(row)">{{ row.model_name }}</RouterLink><small>{{ datasetsName[row.dataset_id] }} · {{ sourceName(row.source) }} · {{ row.id.slice(0, 8) }}</small></td>
+        <td class="numeric strong">{{ number(row.row?.mean) }}</td><td>{{ row.row ? row.row.success_count + ' / ' + row.row.planned_count : '—' }}</td>
+        <td>{{ taskName(row.task_protocol) }}<small>{{ weightName(row.task_protocol) }} {{ row.task_protocol?.weight_sha256?.slice(0, 8) }}</small></td>
+        <td><span v-if="row.rank" class="tag">第 {{ row.rank }} 名</span><span v-else>—</span><small v-if="row.group" class="digest">{{ row.group.slice(0, 8) }}</small></td>
+        <td class="wrap-cell"><span v-if="row.reason">{{ row.reason }}</span><small v-for="item in row.comparisons" :key="key(item)">{{ item.id.slice(0, 8) }} · {{ item.reason }}</small></td>
+      </tr></tbody>
+    </table></div>
+  </section>
+</template>

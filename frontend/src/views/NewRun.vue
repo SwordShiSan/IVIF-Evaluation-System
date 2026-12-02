@@ -1,0 +1,309 @@
+<script setup lang="ts">
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
+import { ArrowRight, CheckCircle2, ChevronDown, Database, FileCheck2, Layers3, ListChecks, Plus, ScanLine, SlidersHorizontal } from 'lucide-vue-next'
+import { ApiError, api, datasetsName, errorText, familyName, metricName, post, query, runPath, taskName, weightName } from '../lib'
+import type { Dataset, Metric, Model, Preview, RunPage, SampleRef } from '../lib'
+
+const router = useRouter()
+const datasets = ref<Dataset[]>([])
+const registry = ref<Model[]>([])
+const metrics = ref<Metric[]>([])
+const recent = ref<RunPage['runs']>([])
+const form = reactive({ model_id: '', dataset_id: '', scope: '', condition: '', device: 'cpu', task_mode: 'auto', downstream_model_id: '', seed: 0 })
+const selection = ref<Record<string, string>>({})
+const samplePage = ref<SampleRef[]>([])
+const sampleQuery = ref('')
+const sampleOffset = ref(0)
+const sampleTotal = ref(0)
+const showSamples = ref(false)
+const sampleBusy = ref(false)
+const sampleError = ref('')
+const metricIds = ref<string[] | null>(null)
+const preview = ref<Preview | null>(null)
+const issues = ref<Record<string, string>>({})
+const available = ref<string[]>([])
+const error = ref('')
+const busy = ref('')
+const showRegistration = ref(false)
+const registration = reactive({ name: '', kind: 'fusion', package: '', entry: 'adapter.py', weight: '' })
+const registered = ref('')
+const chosen = computed(() => datasets.value.find(item => item.dataset_id === form.dataset_id))
+const scope = computed(() => chosen.value?.scopes[form.scope])
+const eligibleScope = computed(() => scope.value?.conditions?.[form.condition] || scope.value)
+const modelOptions = computed(() => registry.value.filter(item => !item.kind))
+const activeModel = computed(() => modelOptions.value.find(item => item.model_id === form.model_id))
+const eligible = computed(() => metrics.value.filter(item => chosen.value?.protocol.allowed_metrics.includes(item.family)))
+const familyGroups = computed(() => [...new Set(eligible.value.map(item => item.family))])
+const supportsTask = computed(() => chosen.value?.protocol.allowed_metrics.some(item => item === 'detection' || item === 'segmentation'))
+const downstream = computed(() => registry.value.filter(item => item.kind && item.capabilities.contexts?.some(context =>
+  context.dataset_id === form.dataset_id && context.classes.join('\0') === chosen.value?.protocol.classes.join('\0'))))
+const selectedCount = computed(() => Object.keys(selection.value).length)
+const needsCondition = computed(() => !!scope.value?.conditions && !form.condition)
+const stage = computed(() => preview.value ? 3 : form.model_id && form.dataset_id ? 2 : 1)
+const payload = computed(() => ({
+  model_id: form.model_id, dataset_id: form.dataset_id, scope: form.scope,
+  condition: form.condition || undefined,
+  device: form.device.trim(), task_mode: supportsTask.value ? form.task_mode : 'auto',
+  downstream_model_id: form.task_mode !== 'native' ? form.downstream_model_id || undefined : undefined,
+  seed: form.seed, sample_ids: selectedCount.value ? Object.values(selection.value) : undefined,
+  metrics: metricIds.value ?? undefined,
+}))
+
+async function initialize() {
+  try {
+    const [catalog, catalogMetrics, models, runHistory] = await Promise.all([
+      api<{ datasets: Dataset[] }>('/api/datasets'),
+      api<{ metrics: Metric[] }>('/api/metrics'),
+      api<{ models: Model[] }>('/api/model-packages'),
+      api<RunPage>('/api/runs?limit=3'),
+    ])
+    datasets.value = catalog.datasets
+    metrics.value = catalogMetrics.metrics
+    registry.value = models.models
+    recent.value = runHistory.runs
+    form.dataset_id = catalog.datasets[0]?.dataset_id || ''
+  } catch (cause) { error.value = errorText(cause) }
+}
+onMounted(initialize)
+
+watch(() => form.dataset_id, () => {
+  form.scope = chosen.value?.default_scope || ''
+  form.task_mode = 'auto'
+  form.downstream_model_id = ''
+  metricIds.value = null
+}, { flush: 'sync' })
+watch(() => form.scope, () => { form.condition = '' }, { flush: 'sync' })
+watch(() => [form.dataset_id, form.scope, form.condition], () => {
+  selection.value = {}
+  sampleOffset.value = 0
+}, { flush: 'sync' })
+watch(() => form.task_mode, value => { if (value !== 'cascade') form.downstream_model_id = '' }, { flush: 'sync' })
+watch(payload, () => {
+  preview.value = null
+  issues.value = {}
+  available.value = []
+}, { flush: 'sync' })
+watch(sampleQuery, () => { sampleOffset.value = 0 }, { flush: 'sync' })
+watch(() => [showSamples.value, form.dataset_id, form.scope, form.condition, sampleQuery.value, sampleOffset.value], async (_, __, cleanup) => {
+  if (!showSamples.value || !form.scope || needsCondition.value) {
+    samplePage.value = []
+    sampleTotal.value = 0
+    sampleBusy.value = false
+    return
+  }
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  sampleBusy.value = true
+  sampleError.value = ''
+  try {
+    const result = await api<{ samples: SampleRef[]; total: number }>(query(`/api/datasets/${form.dataset_id}/samples`, {
+      scope: form.scope, condition: form.condition || undefined, q: sampleQuery.value.trim(),
+      offset: sampleOffset.value, limit: 20,
+    }), { signal: controller.signal })
+    samplePage.value = result.samples
+    sampleTotal.value = result.total
+  } catch (cause) {
+    if (!controller.signal.aborted) sampleError.value = errorText(cause)
+  } finally { if (!controller.signal.aborted) sampleBusy.value = false }
+})
+
+function toggleSample(sample: SampleRef) {
+  if (selection.value[sample.sample_key]) delete selection.value[sample.sample_key]
+  else selection.value[sample.sample_key] = sample.sample_id
+}
+
+async function register() {
+  busy.value = 'register'
+  registered.value = ''
+  error.value = ''
+  try {
+    const model = await api<Model>('/api/model-packages', post({ ...registration, weight: registration.weight || null }))
+    registry.value = [...registry.value.filter(item => item.model_id !== model.model_id), model]
+    if (!model.kind) form.model_id = model.model_id
+    else if (downstream.value.some(item => item.model_id === model.model_id)) {
+      form.task_mode = 'cascade'
+      form.downstream_model_id = model.model_id
+    }
+    showRegistration.value = false
+    registered.value = `已登记 ${model.name} · ${model.code_sha256.slice(0, 10)}`
+  } catch (cause) { error.value = errorText(cause) }
+  finally { busy.value = '' }
+}
+
+async function runPreview() {
+  const submitted = JSON.stringify(payload.value)
+  busy.value = 'preview'
+  error.value = ''
+  preview.value = null
+  issues.value = {}
+  available.value = []
+  try {
+    const result = await api<Preview>('/api/runs/preview', post(payload.value))
+    if (submitted === JSON.stringify(payload.value)) preview.value = result
+  } catch (cause) {
+    if (submitted === JSON.stringify(payload.value)) {
+      error.value = errorText(cause)
+      if (cause instanceof ApiError) {
+        issues.value = (cause.details.unavailable as Record<string, string>) || {}
+        available.value = (cause.details.available_metrics as string[]) || []
+      }
+    }
+  } finally { busy.value = '' }
+}
+
+async function submit() {
+  if (!preview.value || busy.value) return
+  busy.value = 'submit'
+  error.value = ''
+  const id = preview.value.preview_id
+  try {
+    const storageKey = `ivif-submit:${id}`
+    const key = sessionStorage.getItem(storageKey) || crypto.randomUUID()
+    sessionStorage.setItem(storageKey, key)
+    const result = await api<{ run_id: string }>('/api/runs', post({ preview_id: id }, { 'Idempotency-Key': key }))
+    await router.push(runPath({ id: result.run_id, source: 'main' }))
+  } catch (cause) { error.value = errorText(cause) }
+  finally { busy.value = '' }
+}
+</script>
+
+<template>
+  <div class="page-heading">
+    <div><h1>新建评测</h1><p>选择融合模型、测试样本与指标，预检通过后提交运行。</p></div>
+    <button type="button" class="button outline" @click="showRegistration = !showRegistration" :aria-expanded="showRegistration">
+      <Plus :size="17" /> 登记模型
+    </button>
+  </div>
+  <p v-if="error" class="notice error" role="alert">{{ error }}</p>
+  <p v-if="registered" class="notice successful" role="status">{{ registered }}</p>
+  <section v-if="showRegistration" class="card registration">
+    <div class="section-heading"><div class="section-icon"><Layers3 :size="18" /></div><div><h2>登记模型包</h2><p>填写受控模型根目录下的相对路径。</p></div></div>
+    <form class="fields registration-fields" @submit.prevent="register">
+      <label>显示名称<input v-model.trim="registration.name" placeholder="例如 Pixel Average" required></label>
+      <label>包类型<select v-model="registration.kind"><option value="fusion">融合模型</option><option value="detection">下游检测</option><option value="segmentation">下游分割</option></select></label>
+      <label>模型包目录<input v-model.trim="registration.package" placeholder="例如 pixel_average" required></label>
+      <label>Python 入口<input v-model.trim="registration.entry" placeholder="adapter.py" required></label>
+      <label>权重路径<input v-model.trim="registration.weight" placeholder="相对模型根目录，可留空" :required="registration.kind !== 'fusion'"></label>
+      <div class="field-action"><button class="button solid" :disabled="!!busy">{{ busy === 'register' ? '正在登记…' : '保存模型版本' }}</button></div>
+    </form>
+  </section>
+  <div class="run-grid">
+    <div class="stack">
+      <section class="card">
+        <div class="section-heading"><div class="section-icon"><Layers3 :size="18" /></div><div><h2>融合模型</h2><p>选择已登记的模型版本。</p></div></div>
+        <label>模型版本<select v-model="form.model_id" aria-label="模型版本">
+          <option value="">选择融合模型</option>
+          <option v-for="item in modelOptions" :key="item.model_id" :value="item.model_id">{{ item.name }} · {{ item.code_sha256.slice(0, 8) }}</option>
+        </select></label>
+        <div v-if="activeModel" class="inline-tags">
+          <span class="tag">{{ activeModel.capabilities.contexts?.length ? '含任务上下文' : '融合图输出' }}</span>
+          <span class="digest">{{ activeModel.code_sha256.slice(0, 12) }}</span>
+        </div>
+        <p v-else-if="!modelOptions.length" class="muted small">当前主目录尚未登记融合模型。</p>
+      </section>
+
+      <section class="card">
+        <div class="section-heading"><div class="section-icon"><Database :size="18" /></div><div><h2>数据与样本</h2><p>按数据清单的范围或退化条件选择。</p></div></div>
+        <div class="dataset-options" role="group" aria-label="数据集">
+          <button v-for="item in datasets" :key="item.dataset_id" class="dataset-option" type="button"
+            :aria-pressed="form.dataset_id === item.dataset_id" @click="form.dataset_id = item.dataset_id">
+            {{ datasetsName[item.dataset_id] || item.dataset_id }}
+          </button>
+        </div>
+        <div class="fields">
+          <label>测试范围<select v-model="form.scope" aria-label="测试范围"><option v-for="(_, key) in chosen?.scopes" :key="key" :value="key">{{ key }}</option></select></label>
+          <label v-if="scope?.conditions">退化条件<select v-model="form.condition" aria-label="退化条件"><option value="">全部条件</option>
+            <option v-for="(_, condition) in scope.conditions" :key="condition" :value="condition">{{ condition }}</option>
+          </select></label>
+          <label>样本选择<select v-model="showSamples" aria-label="样本选择"><option :value="false">范围内全部样本</option><option :value="true">查看并选择样本</option></select></label>
+        </div>
+        <div v-if="eligibleScope" class="inline-tags">
+          <span class="tag">计划 {{ eligibleScope.planned_count }}</span>
+          <span class="tag">配对 {{ eligibleScope.paired_count }}</span>
+          <span v-if="supportsTask" class="tag">已标注 {{ eligibleScope.annotated_count }}</span>
+        </div>
+        <div v-if="showSamples" class="sample-picker">
+          <p v-if="needsCondition" class="notice">选择具体退化条件后可选取单张样本。</p>
+          <template v-else>
+            <div class="toolbar"><label class="grow">搜索样本编号<input v-model="sampleQuery" placeholder="例如 00048"></label>
+              <button v-if="selectedCount" type="button" class="button outline" @click="selection = {}">清除已选</button></div>
+            <p v-if="sampleError" class="notice error">{{ sampleError }}</p><p v-else-if="sampleBusy" class="muted">正在载入样本…</p>
+            <div v-else-if="samplePage.length" class="sample-options">
+              <label v-for="sample in samplePage" :key="sample.sample_key"><input type="checkbox" :checked="!!selection[sample.sample_key]" @change="toggleSample(sample)">{{ sample.sample_id }}</label>
+            </div>
+            <p v-else class="muted">没有匹配的样本。</p>
+            <div class="pagination small"><span>已选 {{ selectedCount }} 个 · 搜索结果 {{ sampleTotal }} 个</span>
+              <button class="button outline" :disabled="sampleOffset === 0 || sampleBusy" @click="sampleOffset -= 20">上页</button>
+              <button class="button outline" :disabled="sampleOffset + 20 >= sampleTotal || sampleBusy" @click="sampleOffset += 20">下页</button></div>
+          </template>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="section-heading"><div class="section-icon"><SlidersHorizontal :size="18" /></div><div><h2>评测配置</h2><p>设备和任务路径将在预检中确认。</p></div></div>
+        <div class="fields">
+          <label>推理设备<input v-model="form.device" list="inference-devices" placeholder="cpu 或 cuda:N"><datalist id="inference-devices"><option value="cpu"/><option value="cuda:0"/></datalist></label>
+          <label v-if="supportsTask">任务路径<select v-model="form.task_mode" aria-label="任务路径"><option value="auto">自动选择</option><option value="native">原生输出</option><option value="cascade">级联评测</option></select></label>
+          <label v-if="supportsTask && form.task_mode === 'cascade'">下游权重<select v-model="form.downstream_model_id">
+            <option value="">使用该数据集默认权重</option>
+            <option v-for="item in downstream" :key="item.model_id" :value="item.model_id">{{ item.name }} · {{ item.weight_sha256?.slice(0, 8) }}</option>
+          </select></label>
+        </div>
+        <details class="advanced"><summary><ChevronDown :size="16"/> 指标与随机种子</summary>
+          <label class="seed">随机种子<input type="number" min="0" :max="Number.MAX_SAFE_INTEGER" v-model.number="form.seed"></label>
+          <label class="check-line"><input type="checkbox" :checked="metricIds === null" @change="metricIds = metricIds === null ? eligible.map(item => item.id) : null"> 自动选择可评测指标</label>
+          <div v-for="family in familyGroups" :key="family" class="metric-options">
+            <strong>{{ familyName[family] }}</strong>
+            <div class="inline-tags">
+              <label v-for="metric in eligible.filter(item => item.family === family)" :key="metric.id" class="check-chip">
+                <input v-if="metricIds !== null" type="checkbox" :value="metric.id" v-model="metricIds">{{ metricName(metric.id) }}
+              </label>
+            </div>
+          </div>
+        </details>
+      </section>
+    </div>
+
+    <aside class="stack run-aside">
+      <section class="card overview">
+        <div class="section-heading"><div class="section-icon"><FileCheck2 :size="18" /></div><div><h2>运行概览</h2><p>确认范围后运行预检。</p></div></div>
+        <ol class="run-steps" aria-label="评测步骤">
+          <li :class="{ current: stage === 1, done: stage > 1 }"><span>1</span>模型与样本</li>
+          <li :class="{ current: stage === 2, done: stage > 2 }"><span>2</span>运行预检</li>
+          <li :class="{ current: stage === 3 }"><span>3</span>提交评测</li>
+        </ol>
+        <dl class="key-values">
+          <dt>融合模型</dt><dd>{{ activeModel?.name || '待选择' }}</dd>
+          <dt>测试范围</dt><dd>{{ datasetsName[form.dataset_id] || '待选择' }} {{ form.scope }} {{ form.condition }}</dd>
+          <dt>计划样本</dt><dd>{{ preview?.planned_count ?? (selectedCount || eligibleScope?.planned_count || '—') }}</dd>
+          <dt>推理设备</dt><dd>{{ preview?.device || form.device || '—' }}</dd>
+        </dl>
+        <div v-if="preview" class="preview-state" data-testid="preview-ready">
+          <div class="preview-title"><CheckCircle2 :size="17"/> 预检通过</div>
+          <p>{{ taskName(preview.task_protocol) }}<template v-if="preview.task_protocol"> · {{ weightName(preview.task_protocol) }}</template></p>
+          <p>{{ preview.metrics.length }} 项指标 · 清单 {{ preview.manifest_sha256.slice(0, 10) }}</p>
+          <p v-if="preview.task_protocol?.weight_sha256" class="digest">{{ preview.task_protocol.weight_sha256 }}</p>
+        </div>
+        <div v-if="Object.keys(preview?.skipped_metrics || issues).length" class="notice warning">
+          <p v-for="(reason, metric) in preview?.skipped_metrics || issues" :key="metric">{{ metricName(metric) }} · {{ reason }}</p>
+        </div>
+        <button v-if="available.length" class="button outline full" @click="metricIds = available.slice()">使用可评测指标</button>
+        <button v-if="!preview" class="button solid full" :disabled="!!busy || !form.model_id || !form.scope || !form.device || !Number.isSafeInteger(form.seed) || form.seed < 0 || metricIds?.length === 0" @click="runPreview">
+          <ScanLine :size="17" /> {{ busy === 'preview' ? '正在预检…' : '运行预检' }}
+        </button>
+        <button v-else class="button solid full" :disabled="!!busy" @click="submit">
+          {{ busy === 'submit' ? '正在提交…' : '提交评测' }} <ArrowRight :size="17" />
+        </button>
+      </section>
+
+      <section class="card recent">
+        <div class="section-heading"><div class="section-icon neutral"><ListChecks :size="18" /></div><div><h2>最近运行</h2></div></div>
+        <p v-if="!recent.length" class="muted">暂无运行记录。</p>
+        <RouterLink v-for="run in recent" :key="run.source + run.id" class="recent-row" :to="runPath(run)">
+          <strong>{{ run.model_name }}</strong><span>{{ datasetsName[run.dataset_id] }} {{ run.scope }}</span><ArrowRight :size="15"/>
+        </RouterLink>
+      </section>
+    </aside>
+  </div>
+</template>
