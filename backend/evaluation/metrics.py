@@ -37,7 +37,11 @@ METRICS = {
         key: MetricSpec(key, "iqa", FUSED, key not in {"niqe", "brisque", "piqe"})
         for key in ("niqe", "brisque", "musiq", "clipiqa+", "tres", "piqe")
     },
+    "map50": MetricSpec("map50", "detection", ("detections",), True),
+    "map50_95": MetricSpec("map50_95", "detection", ("detections",), True),
+    "miou": MetricSpec("miou", "segmentation", ("segmentation_mask",), True),
 }
+TASK_FAMILIES = frozenset({"detection", "segmentation"})
 
 # Cache paths relative to the PyTorch Hub directory used by PyIQA 0.1.17.
 _IQA_RESOURCES = {
@@ -54,7 +58,7 @@ MetricEvaluator = Callable[[Mapping[str, Path]], MetricValue]
 
 
 def metric_device(metric_id: str, requested_device: str) -> str:
-    return "cpu" if METRICS[metric_id].family == "fusion" else requested_device
+    return requested_device if METRICS[metric_id].family == "iqa" else "cpu"
 
 
 def iqa_resource_paths(metric_id: str, cache_dir: Path | None = None) -> tuple[Path, ...]:
@@ -67,9 +71,12 @@ def iqa_resource_paths(metric_id: str, cache_dir: Path | None = None) -> tuple[P
 
 
 def _dependency_error(metric: MetricSpec) -> str | None:
-    required = ("numpy", "cv2", "scipy", "skimage") if metric.family == "fusion" else (
-        "numpy", "PIL", "torch", "torchvision", "pyiqa"
-    )
+    required = {
+        "fusion": ("numpy", "cv2", "scipy", "skimage"),
+        "iqa": ("numpy", "PIL", "torch", "torchvision", "pyiqa"),
+        "detection": ("numpy",),
+        "segmentation": ("numpy", "PIL"),
+    }[metric.family]
     missing = [name for name in required if importlib.util.find_spec(name) is None]
     if missing:
         return "Missing Python packages: " + ", ".join(missing)
@@ -209,9 +216,10 @@ def prepare_metric(
     error = _dependency_error(metric)
     if error:
         raise RuntimeError(error)
-    evaluate = _prepare_fusion(metric) if metric.family == "fusion" else _prepare_iqa(
-        metric, device, cache_dir
-    )
+    if metric.family in TASK_FAMILIES:
+        raise ValueError(f"{metric_id} is a dataset-level metric")
+    evaluate = (_prepare_fusion(metric) if metric.family == "fusion"
+                else _prepare_iqa(metric, device, cache_dir))
 
     def safely_evaluate(paths: Mapping[str, Path]) -> MetricValue:
         try:

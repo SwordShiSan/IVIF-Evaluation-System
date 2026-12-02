@@ -23,6 +23,7 @@ class Settings:
     iqa_cache: Path
     cpu_image: str = "ivif-evaluation-runtime:cpu"
     cuda_image: str = "ivif-evaluation-runtime:cuda"
+    auxiliary_root: Path | None = None
 
     @classmethod
     def from_env(cls):
@@ -30,8 +31,10 @@ class Settings:
             "IVIF_DATA_ROOT", "IVIF_CATALOG_ROOT", "IVIF_MODEL_ROOT",
             "IVIF_STATE_ROOT", "IVIF_IQA_CACHE",
         )]
+        auxiliary = os.getenv("IVIF_AUX_ROOT")
         return cls(*paths, os.getenv("IVIF_CPU_IMAGE", cls.cpu_image),
-                   os.getenv("IVIF_CUDA_IMAGE", cls.cuda_image))
+                   os.getenv("IVIF_CUDA_IMAGE", cls.cuda_image),
+                   Path(auxiliary).resolve() if auxiliary else None)
 
 def text_field(value, field):
     if not isinstance(value, str) or not value or len(value) > 512 or "\0" in value:
@@ -92,7 +95,10 @@ def directory_digest(root):
 
 def package_paths(settings, package):
     directory = checked_path(settings.model_root, package["package"], directory=True)
-    for protected in (settings.state_root, settings.data_root, settings.catalog_root, settings.iqa_cache):
+    for protected in (settings.state_root, settings.data_root, settings.catalog_root,
+                      settings.iqa_cache, settings.auxiliary_root):
+        if protected is None:
+            continue
         protected = protected.resolve()
         if directory.is_relative_to(protected) or protected.is_relative_to(directory):
             raise RunInputError("Model package overlaps another evaluation directory")
@@ -149,21 +155,25 @@ def select_samples(manifest, scope, condition, sample_ids):
         **{asset: {
             **sample[asset],
             "path": (PurePosixPath(manifest["relative_root"]) / sample[asset]["path"]).as_posix(),
-        } if sample[asset] else None for asset in ("infrared", "visible")},
+        } if sample.get(asset) else None for asset in ("infrared", "visible", "label")},
     } for sample in samples]
 
 
 def stage_sample(root, sample, staging_root=None):
     """Read and verify the exact bytes sent to the runner and metric evaluator."""
     for asset in ("infrared", "visible"):
-        source = sample[asset]
-        if source is None:
-            raise RunInputError(f"Missing {asset} for {sample['sample_id']}")
-        path = checked_path(root, source["path"])
-        data = path.read_bytes()
-        if hashlib.sha256(data).hexdigest() != source["sha256"]:
-            raise RunInputError(f"Input digest changed: {source['path']}")
-        if staging_root is not None:
-            target = staging_root / source["path"]
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(data)
+        stage_asset(root, sample, asset, staging_root)
+
+
+def stage_asset(root, sample, name, staging_root=None):
+    source = sample.get(name)
+    if source is None:
+        raise RunInputError(f"Missing {name} for {sample['sample_id']}")
+    path = checked_path(root, source["path"])
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != source["sha256"]:
+        raise RunInputError(f"Input digest changed: {source['path']}")
+    if staging_root is not None:
+        target = staging_root / source["path"]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)

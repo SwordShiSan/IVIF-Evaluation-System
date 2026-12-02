@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import json
 import logging
 import math
 import shutil
@@ -11,13 +12,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .api import library_versions
+from .auxiliary_assets import stage_auxiliary_input
 from .datasets import _write_json
-from .metrics import MetricValue, metric_device, prepare_metric
-from .model_runner import RunnerError, infer_model
+from .metrics import TASK_FAMILIES, MetricValue, metric_device, prepare_metric
+from .model_runner import MODEL_INPUTS, RunnerError, infer_model
 from .run_inputs import (
-    RunInputError, Settings, checked_path, directory_digest, file_digest, stage_sample, verify_package,
+    RunInputError, Settings, checked_path, directory_digest, file_digest, stage_asset, stage_sample, verify_package,
 )
 from .run_store import RunStore
+from .task_metrics import (
+    detection_matches, detection_summary, read_reference_yolo_targets, segmentation_confusion, segmentation_summary,
+)
 
 
 SAMPLE_COLUMNS = (
@@ -27,6 +32,11 @@ SAMPLE_COLUMNS = (
 SUMMARY_COLUMNS = (
     "condition", "scope", "metric", "family", "device", "planned_count",
     "success_count", "failed_count", "undefined_count", "infinite_count", "finite_count", "mean",
+)
+TASK_ARTIFACTS = {"detection": "detections", "segmentation": "segmentation_mask"}
+TASK_CLASS_COLUMNS = (
+    "family", "class_id", "class_name", "target_count", "prediction_count",
+    "ap50", "ap50_95", "tp", "fp", "fn", "iou", "intersection", "union", "in_mean",
 )
 SUCCESS = {"ok", "positive_infinity", "negative_infinity"}
 logger = logging.getLogger(__name__)
@@ -42,32 +52,48 @@ def _model_outputs(settings, snapshot, attempt, staging):
     data.mkdir()
 
     outcomes = {}
+    label_errors = {}
     verified = []
+    context = snapshot.get("context")
+    declared = context["inputs"] if context else sorted(MODEL_INPUTS)
+    auxiliary = sorted(set(declared) - MODEL_INPUTS)
     for sample in snapshot["samples"]:
         if not any(metric["family"] in sample["eligible_metrics"] for metric in snapshot["metrics"]):
             outcomes[sample["sample_key"]] = {"error": "Sample ineligible in the dataset manifest"}
             continue
         try:
             stage_sample(settings.data_root, sample, data)
-        except (OSError, RunInputError) as error:
+            for name in auxiliary:
+                if settings.auxiliary_root is None:
+                    raise RunInputError(f"IVIF_AUX_ROOT is required for {name}")
+                stage_auxiliary_input(settings.auxiliary_root, name, sample[name], data)
+        except (OSError, ValueError) as error:
             outcomes[sample["sample_key"]] = {"error": str(error)}
             continue
+        if snapshot.get("task_protocol"):
+            try:
+                stage_asset(settings.data_root, sample, "label", staging / "labels")
+            except (OSError, ValueError) as error:
+                label_errors[sample["sample_key"]] = str(error)
         verified.append(sample)
 
     if not verified:
-        return outcomes, data
+        return outcomes, data, label_errors
     model = snapshot["model"]
     for step in snapshot["plan"]:
         try:
             prediction = infer_model(package_copy, model["entry"], snapshot["image"], data, weight, attempt, {
-                "device": snapshot["device"], "seed": snapshot["seed"], "samples": verified,
+                "device": snapshot["device"], "seed": snapshot["seed"],
+                "samples": [{key: value for key, value in sample.items() if key != "label"}
+                            for sample in verified],
                 "artifacts": step["artifacts"], "weight_sha256": model["weight_sha256"],
+                "inputs": declared, **({"context": context} if context else {}),
             })
         except RunnerError as error:
             outcomes.update({sample["sample_key"]: {"error": str(error)} for sample in verified})
             break
         outcomes.update({item["sample_key"]: item for item in prediction["samples"]})
-    return outcomes, data
+    return outcomes, data, label_errors
 
 
 def _metric_rows(settings, snapshot, metric, outcomes, data, attempt, runtime_changed):
@@ -116,7 +142,7 @@ def _summaries(rows):
             groups.setdefault(row["condition"], []).append(row)
     for condition, group in groups.items():
         counts = Counter(row["status"] for row in group)
-        scores = [row["score"] for row in group if row["status"] == "ok"]
+        scores = [row["score"] for row in group if row["status"] == "ok" and row["score"] is not None]
         yield {
             **{field: group[0][field] for field in ("scope", "metric", "family", "device")},
             "condition": condition, "planned_count": len(group),
@@ -125,6 +151,131 @@ def _summaries(rows):
             "infinite_count": counts["positive_infinity"] + counts["negative_infinity"],
             "finite_count": len(scores), "mean": math.fsum(scores) / len(scores) if scores else None,
         }
+
+
+def _detection_sample(prediction, sample, label_path, protocol):
+    detections = json.loads(prediction.read_bytes())
+    visible = sample["visible"]
+    dimensions = (visible["width"], visible["height"])
+    targets = read_reference_yolo_targets(label_path, dimensions)
+    matches = detection_matches(
+        detections, targets, class_count=len(protocol["classes"]), image_size=dimensions,
+    )
+    return matches, {"details": matches.details}
+
+
+def _segmentation_sample(prediction, _sample, label_path, protocol):
+    matrix = segmentation_confusion(prediction, label_path, class_count=len(protocol["classes"]),
+                                    ignore_ids=protocol["ignore_ids"])
+    return matrix, {
+        "valid_pixels": int(matrix.sum()), "correct_pixels": int(matrix.trace()),
+        "confusion_matrix": matrix.tolist(),
+    }
+
+
+def _task_result(snapshot, family, outcomes, staging, attempt, label_errors, runtime_changed):
+    protocol = snapshot["task_protocol"]
+    artifact = TASK_ARTIFACTS[family]
+    samples = {}
+    contributions = []
+    evaluate = {"detection": _detection_sample, "segmentation": _segmentation_sample}[family]
+    for sample in snapshot["samples"]:
+        key = sample["sample_key"]
+        outcome = outcomes.get(key, {})
+        prediction = outcome.get("artifacts", {}).get(artifact)
+        entry = {"prediction": prediction or "", "status": "ok", "reason": ""}
+        try:
+            if runtime_changed:
+                raise ValueError("Metric library versions differ from the frozen preview")
+            if key in label_errors:
+                raise ValueError(label_errors[key])
+            if family not in sample["eligible_metrics"]:
+                raise ValueError("Sample ineligible in the dataset manifest")
+            if not prediction:
+                reason = outcome.get("artifact_errors", {}).get(artifact, outcome.get("error"))
+                raise ValueError(reason or f"Missing {artifact} prediction")
+            label = staging / "labels" / sample["label"]["path"]
+            contribution, evidence = evaluate(attempt / prediction, sample, label, protocol)
+            contributions.append(contribution)
+            entry.update(evidence)
+        except (ValueError, OSError, SyntaxError, OverflowError, TypeError) as error:
+            entry.update(status="failed", reason=str(error))
+        samples[key] = entry
+
+    if family == "detection":
+        result = detection_summary(contributions, protocol["classes"])
+    else:
+        result = segmentation_summary(contributions, protocol["classes"],
+                                      exclude_from_mean=protocol["exclude_from_mean"])
+    failed = len(samples) - len(contributions)
+    if failed:
+        for key in {"map50", "map50_95", "miou"} & result.keys():
+            result[key] = None
+        for row in result["class_rows"]:
+            for key in {"ap50", "ap50_95", "iou"} & row.keys():
+                row[key] = None
+    return {**result, "samples": samples, "failed_count": failed,
+            "planned_count": len(samples), "evaluated_count": len(contributions)}
+
+
+def _task_rows(snapshot, metric, result, outcomes):
+    rows = []
+    for sample in snapshot["samples"]:
+        key = sample["sample_key"]
+        entry = result["samples"][key]
+        rows.append({
+            "sample_key": key, "sample_id": sample["sample_id"],
+            "condition": sample["condition"] or "", "scope": snapshot["scope"],
+            "metric": metric["id"], "family": metric["family"], "device": "cpu",
+            "score": None, "status": entry["status"], "reason": entry["reason"],
+            "fused_image": outcomes.get(key, {}).get("artifacts", {}).get("fused_image", ""),
+            "prediction": entry["prediction"],
+        })
+    summary, = _summaries(rows)
+    score = result[metric["id"]]
+    summary.update(mean=score, finite_count=int(score is not None),
+                   undefined_count=int(score is None and not result["failed_count"]))
+    return rows, summary
+
+
+def _write_csv(path, columns, rows):
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.DictWriter(stream, fieldnames=columns)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def _detection_rows(result):
+    for key, sample in result["samples"].items():
+        if "details" not in sample:
+            continue
+        details = sample["details"]
+        for pair in details["matches"]:
+            yield {"sample_key": key, "status": "tp", **pair}
+        for index in details["unmatched_prediction_indices"]:
+            yield {"sample_key": key, "status": "fp", "prediction_index": index}
+        for index in details["unmatched_target_indices"]:
+            yield {"sample_key": key, "status": "fn", "target_index": index}
+
+
+def _export_task_results(attempt, task_results):
+    _write_json(attempt / "task-results.json", task_results)
+    _write_csv(attempt / "classes.csv", TASK_CLASS_COLUMNS, (
+        {"family": family, **row} for family, result in task_results.items() for row in result["class_rows"]
+    ))
+    files = ["classes.csv"]
+    if "detection" in task_results:
+        files.append("detection-matches.csv")
+        _write_csv(attempt / files[-1], ("sample_key", "status", "target_index", "prediction_index",
+                                      "class_id", "iou"), _detection_rows(task_results["detection"]))
+    if "segmentation" in task_results:
+        files.append("confusion-matrix.csv")
+        _write_csv(attempt / files[-1], ("target_id", "prediction_id", "pixels"), (
+            {"target_id": target, "prediction_id": prediction, "pixels": pixels}
+            for target, row in enumerate(task_results["segmentation"]["confusion_matrix"])
+            for prediction, pixels in enumerate(row)
+        ))
+    return files
 
 
 def evaluate(settings, run):
@@ -138,39 +289,59 @@ def evaluate(settings, run):
         attempt.mkdir()
         _write_json(attempt / "config.json", snapshot)
         try:
-            outcomes, data = _model_outputs(settings, snapshot, attempt, staging)
+            outcomes, data, label_errors = _model_outputs(settings, snapshot, attempt, staging)
         except (OSError, RunnerError, RunInputError) as error:
             outcomes = {sample["sample_key"]: {"error": str(error)} for sample in snapshot["samples"]}
             data = staging / "input"
+            label_errors = {}
         artifact_index = {}
         for key, outcome in outcomes.items():
             artifact_index[key] = {
                 "artifacts": {kind: {"path": path, "sha256": file_digest(attempt / path)}
                               for kind, path in outcome.get("artifacts", {}).items()},
                 "error": outcome.get("error"),
+                **{field: outcome[field] for field in ("metadata", "artifact_errors") if field in outcome},
             }
         _write_json(attempt / "artifacts.json", artifact_index)
 
         totals = Counter()
         metric_ids = [metric["id"] for metric in snapshot["metrics"]]
         runtime_changed = library_versions(metric_ids) != snapshot["metric_runtime"]
+        families = sorted({metric["family"] for metric in snapshot["metrics"]} & TASK_FAMILIES)
+        task_results = {family: _task_result(snapshot, family, outcomes, staging, attempt,
+                                             label_errors, runtime_changed) for family in families}
+        sample_columns = (*SAMPLE_COLUMNS, "prediction") if task_results else SAMPLE_COLUMNS
+        csv_files = ["samples.csv", "summary.csv"]
+        if task_results:
+            csv_files.extend(_export_task_results(attempt, task_results))
         with ((attempt / "samples.csv").open("w", newline="", encoding="utf-8") as detail_file,
               (attempt / "summary.csv").open("w", newline="", encoding="utf-8") as summary_file):
-            details = csv.DictWriter(detail_file, fieldnames=SAMPLE_COLUMNS)
+            details = csv.DictWriter(detail_file, fieldnames=sample_columns)
             details.writeheader()
             summaries = csv.DictWriter(summary_file, fieldnames=SUMMARY_COLUMNS)
             summaries.writeheader()
             for metric in snapshot["metrics"]:
-                rows = _metric_rows(settings, snapshot, metric, outcomes, data, attempt, runtime_changed)
+                family = metric["family"]
+                if family in task_results:
+                    rows, summary = _task_rows(snapshot, metric, task_results[family], outcomes)
+                    summaries.writerow(summary)
+                else:
+                    rows = _metric_rows(settings, snapshot, metric, outcomes, data, attempt, runtime_changed)
+                    summaries.writerows(_summaries(rows))
                 details.writerows(rows)
-                summaries.writerows(_summaries(rows))
                 totals.update(row["status"] for row in rows)
         attempt.rename(destination)
     successful = sum(totals[status] for status in SUCCESS)
     status = "SUCCEEDED" if successful == totals.total() else "PARTIAL" if successful else "FAILED"
     return status, {
-        "csv": ["samples.csv", "summary.csv"],
+        "csv": csv_files,
         "metric_status_counts": dict(totals), "planned_samples": len(snapshot["samples"]),
+        **({"task_summary": {
+            family: {key: value for key, value in result.items()
+                     if key in {"map50", "map50_95", "miou", "evaluated_count", "failed_count",
+                                "target_count", "prediction_count", "valid_pixels", "correct_pixels"}}
+            for family, result in task_results.items()
+        }} if task_results else {}),
     }
 
 

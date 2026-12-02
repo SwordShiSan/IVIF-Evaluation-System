@@ -56,6 +56,19 @@ Linux 下可用 `python3.11 -m venv "$runtimeRoot/host-venv-cuda"` 建立虚拟�
 
 容器与宿主均需检测到请求中的 CUDA 设备。`cpu` 和 `cuda:N` 为运行接口支持的设备值。传统融合指标沿用 NumPy、SciPy 和 OpenCV 的 CPU 计算口径。比较 CPU 和 CUDA 的 IQA 分数时，对同一融合 PNG 分别执行指标。
 
+### MTFusion 原生任务
+
+使用 `mtfusion` 构建目标，分别准备 CPU 和 CUDA 模型镜像。该目标包含 CLIP、timm、原生检测头的后处理依赖和独立参考推理所用的 COCO 工具。
+
+```powershell
+docker build -f Dockerfile.runtime --target mtfusion -t ivif-evaluation-mtfusion:cpu .
+docker build -f Dockerfile.runtime --target mtfusion --build-arg TORCH_CHANNEL=cu126 -t ivif-evaluation-mtfusion:cuda .
+$env:IVIF_CPU_IMAGE = 'ivif-evaluation-mtfusion:cpu'
+$env:IVIF_CUDA_IMAGE = 'ivif-evaluation-mtfusion:cuda'
+```
+
+完成后端使用说明中的资源配置后，CUDA 复跑命令为 `python -m evaluation.check_stage3 --device cuda:0`。登记阶段使用 CPU 镜像解析上下文，执行阶段使用预检冻结的 CUDA 镜像。检测 AP、分割混淆矩阵与传统融合指标使用宿主 CPU，融合推理和 IQA 使用请求设备。
+
 ## 参考复算
 
 `scripts/verify_reference.py` 读取已完成运行的快照与逐样本 CSV，使用原参考脚本在相同图像上核对得分。可一次传入多份运行目录以复用 IQA 模型。

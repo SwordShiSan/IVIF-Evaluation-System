@@ -16,7 +16,22 @@ def infer(request):
 
 每个样本包括 `sample_key`、`condition`、`infrared`、`visible` 和确定性 `seed`。请求包括 `data_root`、`output_dir`、`weight_path`、`device` 和计划需要的 `artifacts`。无权重包的 `weight_path` 为 null。按样本返回 `error` 可以保留同一批次中其他样本的结果。
 
-推理容器只接收冻结的源图、模型包、权重和本次工作目录。融合图片采用与源图一致的分辨率。服务校验 PNG 后用样本键建立产物索引。规划器也识别供后续阶段使用的 `detections` 和 `segmentation_mask`。
+推理容器只接收冻结的模型输入、模型包、权重和本次工作目录。融合图片采用与源图一致的分辨率。服务校验产物后用样本键建立索引。
+
+## 原生任务上下文
+
+多任务模型可通过 `describe()` 返回 `contexts`。每个上下文声明唯一 `id`、`dataset_id`、按 ID 排序的 `classes`、`inputs` 和 `artifacts`。预检按当前数据集、类别顺序和所需产物选择一个兼容上下文。入参 `request["context"]` 包含冻结的声明。需要 `vis_sam` 或 `inf_sam` 时，样本包含对应的路径、尺寸及摘要。原生推理可以在样本结果的 `metadata` 对象中记录实际使用的提示与顺序。
+
+- `detections` 是 JSON 数组，元素包含原图绝对像素坐标 `xyxy`、整数 `class_id` 和 `score`。空预测用空数组表示。
+- `segmentation_mask` 是原图尺寸的 `L` 或 `P` 模式 PNG，像素保存原生类别 ID。
+
+MTFusion 实例在 `mtfusion/adapter.py`。其 M3FD 与 FMB 上下文共享主权重，分别输出同次前向的融合图与对应预测。准备命令在副本中启用与主权重一致的 SAM 模块，并显式设置运行设备。
+
+参考对照命令读取冻结运行，调用论文代码的检测或分割入口，逐样本核对提示、融合像素和原生预测。
+
+```powershell
+python -m evaluation.model_verify_mtfusion --actual-run "<运行目录>" --source "../../算法/MTFusion" --data-root "../../数据集" --auxiliary-root "<SAM资产根>" --weight "<fdsc_TA_TR_epoch-46.pth>"
+```
 
 ## AdaFusion
 

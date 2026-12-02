@@ -19,7 +19,8 @@ def _load_runs(run_dirs):
         samples = {sample["sample_key"]: sample for sample in config["samples"]}
         with (run_dir / "samples.csv").open(encoding="utf-8-sig", newline="") as stream:
             for row in csv.DictReader(stream):
-                rows.append((run_dir, samples[row["sample_key"]], row))
+                if row["family"] in {"fusion", "iqa"}:
+                    rows.append((run_dir, samples[row["sample_key"]], row))
     return rows
 
 

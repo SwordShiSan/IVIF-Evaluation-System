@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from evaluation.model_runner import RunnerError, describe_model, infer_model, sample_seed
+from evaluation.model_runner import RunnerError, describe_model, infer_model, sample_seed, validate_description
 from evaluation.model_stage_adafusion import DEVICE_AWARE, MODEL_FILES, ORIGINAL, stage
 
 
@@ -71,6 +71,20 @@ class ModelRunnerTests(unittest.TestCase):
         self.assertIn("relative POSIX", escape["error"])
         self.assertIn("did not return", missing["error"])
         self.assertEqual(list(output.iterdir()), [output / "fused"])
+
+    def test_contexts_support_composable_artifacts_and_require_class_protocols(self):
+        for artifacts in (["fused_image"], ["fused_image", "detections"],
+                          ["fused_image", "segmentation_mask"],
+                          ["fused_image", "detections", "segmentation_mask"]):
+            with self.subTest(artifacts=artifacts):
+                context = {"id": "native", "dataset_id": "fixture", "classes": ["Car"],
+                           "inputs": ["visible", "infrared", "vis_sam"], "artifacts": artifacts}
+                validate_description({"contexts": [context]})
+                with self.assertRaises(RunnerError):
+                    validate_description({"contexts": [context, context]})
+                if len(artifacts) > 1:
+                    with self.assertRaises(RunnerError):
+                        validate_description({"contexts": [{**context, "classes": []}]})
 
     def test_changed_asset_blocks_before_container_start(self):
         request = self.request("one")

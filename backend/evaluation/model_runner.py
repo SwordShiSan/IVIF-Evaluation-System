@@ -19,6 +19,7 @@ from .dataset_assets import AssetError, resolve_asset
 
 
 MODEL_INPUTS = frozenset({"infrared", "visible"})
+AUXILIARY_INPUTS = frozenset({"inf_sam", "vis_sam"})
 MODEL_ARTIFACTS = {"fused_image": ("fused", ".png"), "detections": ("detections", ".json"),
                    "segmentation_mask": ("segmentation", ".png")}
 BOOTSTRAP = Path(__file__).with_name("model_bootstrap.py")
@@ -153,6 +154,34 @@ def _names(value, supported):
             and len(value) == len(set(value)))
 
 
+def _valid_context(item):
+    if not isinstance(item, dict) or set(item) != {"id", "dataset_id", "classes", "inputs", "artifacts"}:
+        return False
+    classes = item["classes"]
+    return (
+        all(isinstance(item[key], str) and re.fullmatch(r"[a-z0-9-]{1,60}", item[key])
+            for key in ("id", "dataset_id"))
+        and _names(item["inputs"], MODEL_INPUTS | AUXILIARY_INPUTS)
+        and MODEL_INPUTS <= set(item["inputs"])
+        and _names(item["artifacts"], MODEL_ARTIFACTS)
+        and isinstance(classes, list) and all(isinstance(name, str) and name for name in classes)
+        and len(set(classes)) == len(classes)
+        and (bool(classes) or set(item["artifacts"]) == {"fused_image"})
+    )
+
+
+def validate_description(description):
+    if set(description) == {"inputs", "artifacts"}:
+        if _names(description["inputs"], MODEL_INPUTS) and _names(description["artifacts"], MODEL_ARTIFACTS):
+            return
+    if set(description) == {"contexts"}:
+        contexts = description["contexts"]
+        if (isinstance(contexts, list) and contexts and all(_valid_context(item) for item in contexts)
+                and len({item["id"] for item in contexts}) == len(contexts)):
+            return
+    raise RunnerError("describe() must declare supported inputs and artifacts, or unique dataset task contexts.")
+
+
 def describe_model(package: Path, entry: str, image: str, device: str = "cpu") -> dict:
     with TemporaryDirectory(prefix="ivif-describe-") as folder:
         scratch = Path(folder)
@@ -160,17 +189,14 @@ def describe_model(package: Path, entry: str, image: str, device: str = "cpu") -
         _docker_run(image, device, ["-B", "/ivif/bootstrap.py", "describe", entry],
                     mounts, DESCRIBE_TIMEOUT)
         description = _read_response(scratch)
-    if (set(description) != {"inputs", "artifacts"}
-            or not _names(description["inputs"], MODEL_INPUTS)
-            or not _names(description["artifacts"], MODEL_ARTIFACTS)):
-        raise RunnerError("describe() must declare supported inputs and artifacts as unique lists.")
+    validate_description(description)
     return description
 
 
-def _verify_inputs(data_root, samples):
+def _verify_inputs(data_root, samples, names=MODEL_INPUTS):
     verified = {}
     for sample in samples:
-        for modality in MODEL_INPUTS:
+        for modality in names:
             asset = sample[modality]
             relative, digest = asset["path"], asset["sha256"]
             if relative not in verified:
@@ -224,17 +250,28 @@ def _accept_results(scratch, output, samples, artifacts):
         paths = row.get("artifacts", {})
         result = {"sample_key": key, "artifacts": {}}
         try:
-            if not set(row).issubset({"sample_key", "artifacts", "error"}):
+            if not set(row).issubset({"sample_key", "artifacts", "error", "metadata"}):
                 raise ValueError("Model result has unrecognized fields.")
             if "error" in row:
                 raise ValueError(str(row["error"])[:600])
-            if not isinstance(paths, dict) or set(paths) != set(artifacts):
-                raise ValueError("The model did not return all requested artifacts for this sample.")
-            result["artifacts"] = {
-                kind: _accept_artifact(scratch, output, sample, kind, paths[kind]) for kind in artifacts
-            }
+            if not isinstance(paths, dict) or set(paths) - set(artifacts):
+                raise ValueError("The model returned an unexpected artifact.")
+            if "metadata" in row:
+                if not isinstance(row["metadata"], dict):
+                    raise ValueError("Model metadata must be an object.")
+                result["metadata"] = row["metadata"]
         except (ValueError, OSError, SyntaxError, Image.DecompressionBombError) as error:
             result["error"] = str(error)
+        else:
+            for kind in artifacts:
+                try:
+                    if kind not in paths:
+                        raise ValueError(f"The model did not return the requested artifact {kind}.")
+                    result["artifacts"][kind] = _accept_artifact(scratch, output, sample, kind, paths[kind])
+                except (ValueError, OSError, SyntaxError, Image.DecompressionBombError) as error:
+                    result.setdefault("artifact_errors", {})[kind] = str(error)
+            if result.get("artifact_errors"):
+                result["error"] = "; ".join(result["artifact_errors"].values())
         accepted.append(result)
     return {"samples": accepted}
 
@@ -244,9 +281,12 @@ def infer_model(package: Path, entry: str, image: str, data_root: Path, weight: 
     artifacts = request["artifacts"]
     if not _names(artifacts, MODEL_ARTIFACTS):
         raise RunnerError("Inference requires a list of supported artifacts.")
-    _verify_inputs(data_root, request["samples"])
+    declared = request.get("inputs", MODEL_INPUTS)
+    _verify_inputs(data_root, request["samples"], declared)
+    sample_fields = ("sample_key", "sample_id", "condition", "eligible_metrics", *sorted(declared))
     samples = [
-        dict(sample, seed=sample_seed(request["seed"], sample["sample_key"]))
+        {key: sample[key] for key in sample_fields if key in sample}
+        | {"seed": sample_seed(request["seed"], sample["sample_key"])}
         for sample in request["samples"]
     ]
     if len(samples) != len({sample["sample_key"] for sample in samples}):

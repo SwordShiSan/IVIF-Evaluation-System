@@ -45,9 +45,9 @@ python -m flask --app evaluation.api:create_app run --host 127.0.0.1
 | `POST /api/runs/preview` | `model_id`、`dataset_id`，可选 `scope`、`condition`、`sample_ids`、`metrics`、`device`、`seed` | `preview_id`、冻结的执行计划和分母。资源缺失时返回 422 及详情 |
 | `POST /api/runs` | `preview_id`，请求头 `Idempotency-Key` | HTTP 202、`run_id`、状态 |
 | `GET /api/runs/<run_id>` | | 状态与结果索引 |
-| `GET /api/runs/<run_id>/csv/<name>` | `samples` 或 `summary` | 可下载的 CSV |
+| `GET /api/runs/<run_id>/csv/<name>` | `samples`、`summary`，或原生任务的 `classes`、`detection-matches`、`confusion-matrix` | 已发布的 CSV |
 
-未指定范围时使用清单的默认范围。未指定 `metrics` 时运行范围支持的全部指标。设备取 `cpu` 或 `cuda:N`，默认 CPU。传统指标使用 CPU，融合推理及 IQA 使用所选设备。每项指标单独记录实际设备。CSV 对未定义或无穷结果保留状态，汇总均值使用有限分数。
+未指定范围时使用清单的默认范围。未指定 `metrics` 时运行范围支持的融合指标和 IQA，并选择模型上下文可提供的原生任务指标。设备取 `cpu` 或 `cuda:N`，默认 CPU。传统指标和任务评价器使用 CPU，模型推理及 IQA 使用所选设备。每项指标单独记录实际设备。CSV 对未定义或无穷结果保留状态，汇总均值使用有限分数。
 
 四组真实小样本验收使用独立 worker 进程。在已配置模型根和缓存的终端中运行：
 
@@ -62,4 +62,47 @@ python -m evaluation.check_stage2 --device cuda:0 --adafusion-weight adafusion-c
 
 ```powershell
 python scripts/verify_reference.py "<运行目录>" --data-root "$env:IVIF_DATA_ROOT" --references "../../参考资料" --iqa-cache-root "../../运行产物/阶段2/iqa-cache" --device cpu --report "<比对报告.json>"
+```
+
+## MTFusion 原生检测与分割
+
+MTFusion 在 M3FD 使用六类检测上下文，在 FMB 使用十五类分割上下文。一次原始分辨率推理同时产生融合 PNG 和相应预测。主检查点、CLIP 权重和提示随模型包固定，阈值和输入配置随运行冻结。两个上下文沿用原脚本中的模块状态和 batch size 1，种子和每张图实际使用的提示保存在快照和产物索引中。[真实样本 CPU 验收记录](STAGE3-VALIDATION.md)
+
+在 `backend` 运行以下命令准备已登记的样本和本地模型包。两个 ZIP 中的 SAM 图像逐张按源图摘要及尺寸对齐，生成独立清单。用已有阶段二环境执行本节命令，或按 [CPU/CUDA 环境](RUNTIME.md) 配置依赖及 IQA 缓存。
+
+```powershell
+python -m evaluation.auxiliary_assets --archive '../../数据集/M3FD_test.zip' --manifest '../../运行产物/阶段1/m3fd.json' --output '../../运行产物/阶段3/auxiliary'
+python -m evaluation.auxiliary_assets --archive '../../数据集/FMB_test.zip' --manifest '../../运行产物/阶段1/fmb.json' --output '../../运行产物/阶段3/auxiliary'
+python -m evaluation.model_stage_mtfusion --source '../../算法/MTFusion' --output '../../运行产物/阶段3/model-packages/mtfusion-sam'
+Copy-Item -LiteralPath '../../算法/MTFusion/checkpoints/experiment/fdsc_TA_TR_epoch-46.pth' -Destination '../../运行产物/阶段3/model-packages/'
+docker build --target mtfusion -f Dockerfile.runtime -t ivif-evaluation-mtfusion:cpu .
+```
+
+沿用前文的 `IVIF_DATA_ROOT`、`IVIF_CATALOG_ROOT` 和 `IVIF_IQA_CACHE`，再设置以下变量。
+
+```powershell
+$env:IVIF_MODEL_ROOT = (Resolve-Path '../../运行产物/阶段3/model-packages').Path
+$env:IVIF_AUX_ROOT = (Resolve-Path '../../运行产物/阶段3/auxiliary').Path
+$env:IVIF_STATE_ROOT = [IO.Path]::GetFullPath('../../运行产物/阶段3/acceptance-cpu')
+$env:IVIF_CPU_IMAGE = 'ivif-evaluation-mtfusion:cpu'
+$env:IVIF_CUDA_IMAGE = 'ivif-evaluation-mtfusion:cuda'
+python -m evaluation.check_stage3 --device cpu
+```
+
+验收命令使用 Flask 登记接口和独立 worker，依次运行 M3FD `00048`、`00736` 和 FMB `00043`、`00044`。在空队列中运行，以便每次 worker 认领刚提交的任务。可用 `--dataset m3fd` 或 `--dataset fmb` 选择单项，`--submit-only` 仅入队，`--verify-run <run_id>` 检查已发布的运行。服务模式使用上文相同的 Flask 和 worker 启动命令。模型登记填写 `package: "mtfusion-sam"`、`entry: "adapter.py"` 和 `weight: "fdsc_TA_TR_epoch-46.pth"`。
+
+每个运行目录包含 `config.json`、`artifacts.json`、融合 PNG、原生预测和 CSV。M3FD 汇总报告 `map50`、`map50_95`，并导出 IoU 0.50 的检测匹配。FMB 汇总报告原脚本口径的 `miou`，计算时忽略真值 255 和均值中的 Bicycle（ID 13）。仍可在 `classes.csv` 及 `confusion-matrix.csv` 查看 Bicycle。任务行在 `samples.csv` 中关联每张图的预测及状态，分数在 `summary.csv` 按整个样本集计算。任一所选样本的任务预测缺失时，保留已处理明细，汇总分数留空。
+
+在兼容 CUDA 容器及宿主 Python 环境中可重跑相同的样本、清单和参考种子。模型登记阶段仍需 CPU 镜像。
+
+```powershell
+docker build --target mtfusion -f Dockerfile.runtime --build-arg TORCH_CHANNEL=cu126 -t ivif-evaluation-mtfusion:cuda .
+$env:IVIF_STATE_ROOT = [IO.Path]::GetFullPath('../../运行产物/阶段3/acceptance-cuda')
+python -m evaluation.check_stage3 --device cuda:0
+```
+
+给原生参考评分工具传入两条运行目录。上文的 `verify_reference.py` 也支持同一组运行目录，独立复算 72 项融合和 IQA 分数。
+
+```powershell
+python scripts/verify_native_metrics.py "<M3FD 运行目录>" "<FMB 运行目录>" --data-root "$env:IVIF_DATA_ROOT" --mtfusion-source '../../算法/MTFusion' --report "<任务比对报告.json>"
 ```

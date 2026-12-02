@@ -5,19 +5,26 @@ from uuid import uuid4
 
 from flask import Flask, jsonify, request, send_file
 
+from .auxiliary_assets import attach_auxiliary_inputs, load_auxiliary_manifest, stage_auxiliary_input
 from .datasets import _digest
-from .metrics import METRICS, iqa_resource_paths, probe_metrics
-from .model_runner import RunnerError, describe_model, probe_device, resolve_runtime_image, sample_seed
+from .metrics import METRICS, TASK_FAMILIES, iqa_resource_paths, probe_metrics
+from .model_runner import (
+    MODEL_INPUTS, RunnerError, describe_model, probe_device, resolve_runtime_image, sample_seed,
+)
 from .run_inputs import (
     RunInputError, Settings, device_field, directory_digest, file_digest, load_manifest,
-    package_paths, select_samples, stage_sample, text_field, verify_package,
+    package_paths, select_samples, stage_asset, stage_sample, text_field, verify_package,
 )
 from .run_plan import Provider, plan_artifacts
 from .run_store import RunStore, models, previews, runs
 
 
-CSV_FILES = {"samples": "samples.csv", "summary": "summary.csv"}
-PROTOCOL_VERSION = 1
+CSV_FILES = {
+    "samples": "samples.csv", "summary": "summary.csv", "classes": "classes.csv",
+    "detection-matches": "detection-matches.csv", "confusion-matrix": "confusion-matrix.csv",
+}
+PROTOCOL_VERSION = 2
+MEAN_EXCLUSIONS = {"fmb": [13]}
 
 
 def library_versions(metric_ids):
@@ -28,6 +35,8 @@ def library_versions(metric_ids):
                              "opencv-python-headless", "opencv-python"))
     if "iqa" in families:
         dependencies.extend(("pyiqa", "torch", "torchvision"))
+    if families & TASK_FAMILIES and "numpy" not in dependencies:
+        dependencies.append("numpy")
     installed = {}
     for name in dependencies:
         try:
@@ -42,6 +51,7 @@ def metrics_metadata(metric_ids):
         "id": metric_id, "family": METRICS[metric_id].family,
         "inputs": list(METRICS[metric_id].inputs),
         "higher_better": METRICS[metric_id].higher_better,
+        **({"aggregation": "dataset"} if METRICS[metric_id].family in TASK_FAMILIES else {}),
     } for metric_id in metric_ids]
 
 
@@ -62,26 +72,63 @@ def register_package(settings, data):
                           "description_image": probe_image}
     package["capabilities"] = describe_model(directory, package["entry"], probe_image, "cpu")
     capabilities = package["capabilities"]
-    if "fused_image" not in capabilities["artifacts"]:
-        raise RunInputError("A phase two package must produce fused_image")
+    if not any("fused_image" in candidate["artifacts"]
+               for candidate in capabilities.get("contexts", [capabilities])):
+        raise RunInputError("A model package must produce fused_image")
     verify_package(settings, package)
     return package
 
 
-def _chosen_metrics(manifest, data):
+def _chosen_metrics(manifest, data, contexts):
     eligible = {metric for metric, spec in METRICS.items()
                 if spec.family in manifest["protocol"]["allowed_metrics"]}
     selected = data.get("metrics")
     if selected is None:
-        return [metric for metric in METRICS if metric in eligible]
+        return [key for key, metric in METRICS.items() if key in eligible
+                and (metric.family not in TASK_FAMILIES
+                     or any(set(metric.inputs) <= set(context["artifacts"]) for context in contexts))]
     if (not isinstance(selected, list) or not selected
             or not all(isinstance(metric, str) for metric in selected)
             or len(selected) != len(set(selected))):
         raise RunInputError("metrics must contain distinct metric identifiers")
     invalid = [metric for metric in selected if metric not in eligible]
     if invalid:
+        if set(invalid) & {"count", "counting", "crowd_count", "mae", "rmse", "game", "game0"}:
+            raise RunInputError("Crowd counting is reserved and cannot be submitted")
         raise RunInputError(f"Metrics unavailable for this dataset: {', '.join(invalid)}")
     return selected
+
+
+def _compatible_contexts(capabilities, manifest):
+    return [item for item in capabilities.get("contexts", [])
+            if item["dataset_id"] == manifest["dataset_id"]
+            and item["classes"] == manifest["protocol"]["classes"]]
+
+
+def _prepare_samples(settings, manifest, samples, inputs, has_task, seed):
+    auxiliary_names = sorted(set(inputs) - MODEL_INPUTS)
+    auxiliary = None
+    if auxiliary_names:
+        if settings.auxiliary_root is None:
+            raise RunInputError("IVIF_AUX_ROOT is required for inputs: " + ", ".join(auxiliary_names))
+        auxiliary = load_auxiliary_manifest(settings.auxiliary_root, manifest)
+    for sample in samples:
+        stage_sample(settings.data_root, sample)
+        if has_task:
+            stage_asset(settings.data_root, sample, "label")
+        else:
+            sample.pop("label", None)
+        if auxiliary:
+            assets = attach_auxiliary_inputs(auxiliary, sample, auxiliary_names)
+            for name, asset in assets.items():
+                stage_auxiliary_input(settings.auxiliary_root, name, asset)
+            sample.update(assets)
+            sample["reference_order"] = auxiliary["samples"][sample["sample_key"]]["reference_order"]
+        sample["seed"] = sample_seed(seed, sample["sample_key"])
+    if auxiliary:
+        samples.sort(key=lambda sample: (sample["reference_order"] is None,
+                                         sample["reference_order"], sample["sample_key"]))
+    return auxiliary["manifest_sha256"] if auxiliary else None
 
 
 def preview_run(settings, store, data):
@@ -98,18 +145,25 @@ def preview_run(settings, store, data):
     seed = data.get("seed", 0)
     if type(seed) is not int or not 0 <= seed < 2**63:
         raise RunInputError("seed must be an integer between 0 and 2^63-1")
-    selected = _chosen_metrics(manifest, data)
-    samples = select_samples(manifest, scope, condition, data.get("sample_ids"))
     package = model["package"]
     verify_package(settings, package)
 
     capabilities = package["capabilities"]
-    native = Provider(model_id, tuple(capabilities["artifacts"]), tuple(capabilities["inputs"]))
+    contexts = _compatible_contexts(capabilities, manifest)
+    selected = _chosen_metrics(manifest, data, contexts)
+    samples = select_samples(manifest, scope, condition, data.get("sample_ids"))
     required = [artifact for item in selected for artifact in METRICS[item].inputs]
-    plan = plan_artifacts(required, (native,))
-    for sample in samples:
-        stage_sample(settings.data_root, sample)
-        sample["seed"] = sample_seed(seed, sample["sample_key"])
+    context = next((item for item in contexts
+                    if set(required) - MODEL_INPUTS <= set(item["artifacts"])), None)
+    has_task = any(METRICS[item].family in TASK_FAMILIES for item in selected)
+    if context is None and (has_task or "contexts" in capabilities):
+        requested_outputs = ", ".join(sorted(set(required) - MODEL_INPUTS))
+        raise RunInputError(f"No native context compatible with {manifest['dataset_id']} and its ordered classes "
+                            f"can produce the requested artifacts: {requested_outputs}")
+    description = context or capabilities
+    native = Provider(model_id, tuple(description["artifacts"]), tuple(description["inputs"]))
+    plan = plan_artifacts(required, (native,), sources=MODEL_INPUTS | set(native.inputs))
+    auxiliary_sha = _prepare_samples(settings, manifest, samples, native.inputs, has_task, seed)
     unavailable = probe_metrics(selected, device, cache_dir=settings.iqa_cache)
     if unavailable:
         return None, unavailable
@@ -130,6 +184,13 @@ def preview_run(settings, store, data):
         "device": device, "image": image, "seed": seed, "samples": samples,
         "metrics": metrics_metadata(selected), "metric_runtime": library_versions(selected), "plan": plan,
         "iqa_assets": iqa_assets,
+        "context": context,
+        "task_protocol": {
+            "classes": manifest["protocol"]["classes"], "ignore_ids": manifest["protocol"]["ignore_ids"],
+            "exclude_from_mean": MEAN_EXCLUSIONS.get(manifest["dataset_id"], []),
+            "source": "native", "weight_sha256": package["weight_sha256"],
+        } if has_task else None,
+        "auxiliary_manifest_sha256": auxiliary_sha,
     }, {}
 
 
@@ -173,6 +234,8 @@ def create_app(settings=None):
             preview_id=key, planned_count=len(snapshot["samples"]), plan=snapshot["plan"],
             metrics=snapshot["metrics"], device=snapshot["device"], scope=snapshot["scope"],
             condition=snapshot["condition"], manifest_sha256=snapshot["manifest_sha256"],
+            context=snapshot["context"], task_protocol=snapshot["task_protocol"],
+            auxiliary_manifest_sha256=snapshot["auxiliary_manifest_sha256"],
         )
 
     @app.post("/api/runs")
