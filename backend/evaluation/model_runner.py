@@ -1,0 +1,272 @@
+"""Run local, registered model packages in separate restricted containers."""
+
+from collections.abc import Mapping
+import csv
+from hashlib import file_digest, sha256
+from io import StringIO
+import json
+import os
+from pathlib import Path, PurePosixPath
+import re
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory, TemporaryFile
+from uuid import uuid4
+
+from PIL import Image
+
+from .dataset_assets import AssetError, resolve_asset
+
+
+MODEL_INPUTS = frozenset({"infrared", "visible"})
+MODEL_ARTIFACTS = {"fused_image": ("fused", ".png"), "detections": ("detections", ".json"),
+                   "segmentation_mask": ("segmentation", ".png")}
+BOOTSTRAP = Path(__file__).with_name("model_bootstrap.py")
+DESCRIBE_TIMEOUT = 120
+INFERENCE_TIMEOUT = 1800
+
+
+class RunnerError(RuntimeError):
+    """The configured model or runtime could not satisfy an invocation."""
+
+
+def sample_seed(global_seed: int, sample_key: str) -> int:
+    digest = sha256(f"{global_seed}\n{sample_key}".encode("utf-8")).digest()
+    return int.from_bytes(digest[:8], "big") & ((1 << 63) - 1)
+
+
+def resolve_runtime_image(image: str) -> str:
+    try:
+        result = subprocess.run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+            capture_output=True, encoding="utf-8", errors="replace", timeout=20, check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        detail = (getattr(error, "stderr", "") or str(error)).strip()
+        raise RunnerError(f"Docker cannot resolve the configured runtime image: {detail[-2000:]}") from error
+    image_id = result.stdout.strip()
+    if re.fullmatch(r"sha256:[0-9a-f]{64}", image_id) is None:
+        raise RunnerError("Docker returned an invalid runtime image ID.")
+    return image_id
+
+
+def _check_device(device):
+    if not isinstance(device, str) or re.fullmatch(r"cpu|cuda:(0|[1-9][0-9]*)", device) is None:
+        raise RunnerError("Device must be cpu or cuda:N.")
+
+
+def probe_device(image: str, device: str) -> None:
+    _check_device(device)
+    if device == "cpu":
+        resolve_runtime_image(image)
+        return
+    # Expose all devices so the explicitly requested CUDA index keeps its meaning.
+    check = (
+        "import sys, torch; device = sys.argv[1]; "
+        "assert torch.cuda.is_available(), 'CUDA is unavailable in this runtime'; "
+        "torch.zeros(1, device=device).cpu()"
+    )
+    _docker_run(image, device, ["-B", "-c", check, device], [], DESCRIBE_TIMEOUT)
+
+
+def _bind(source: Path, target: str, *, writable: bool = False) -> str:
+    # Docker parses --mount as a CSV record, including paths containing commas.
+    parts = ["type=bind", f"source={source.resolve(strict=True)}", f"target={target}"]
+    if not writable:
+        parts.append("readonly")
+    fields = StringIO(newline="")
+    csv.writer(fields, lineterminator="").writerow(parts)
+    return fields.getvalue()
+
+
+def _docker_run(image, device, arguments, mounts, timeout):
+    _check_device(device)
+    name = f"ivif-model-{uuid4().hex}"
+    command = [
+        "docker", "run", "--rm", "--pull=never", "--name", name,
+        "--network=none", "--read-only", "--cap-drop=ALL",
+        "--security-opt=no-new-privileges", "--pids-limit=128",
+        "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=512m",
+        "--env=PYTHONDONTWRITEBYTECODE=1", "--env=OMP_NUM_THREADS=4",
+        "--env=MKL_NUM_THREADS=4", "--env=HOME=/tmp",
+        "--entrypoint=python",
+    ]
+    if device != "cpu":
+        command += ["--gpus=all"]
+    if os.name == "posix":
+        command += ["--user", f"{os.getuid()}:{os.getgid()}"]
+    if mounts:
+        command += ["--workdir=/ivif/model"]
+    for mount in mounts:
+        command += ["--mount", mount]
+    command += [image, *arguments]
+    try:
+        with TemporaryFile() as errors:
+            result = subprocess.run(
+                command, stdout=subprocess.DEVNULL, stderr=errors, timeout=timeout, check=False,
+            )
+            if result.returncode:
+                # Limit log material returned to the API.
+                errors.seek(max(0, errors.tell() - 2400))
+                detail = errors.read().decode("utf-8", errors="replace").strip()
+                raise RunnerError(f"Model container exited with code {result.returncode}: {detail}")
+    except subprocess.TimeoutExpired as error:
+        try:
+            subprocess.run(
+                ["docker", "rm", "--force", name], stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL, timeout=20, check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise RunnerError(f"Model container timed out after {timeout} seconds.") from error
+    except OSError as error:
+        raise RunnerError(f"Docker could not start the model container: {error}") from error
+
+
+def _entry_mounts(package, entry, scratch):
+    try:
+        original = resolve_asset(package, entry)
+    except AssetError as error:
+        raise RunnerError(f"Invalid model entry: {error}") from error
+    if original.suffix != ".py":
+        raise RunnerError("The model entry must be a Python file.")
+    return [_bind(package, "/ivif/model"), _bind(BOOTSTRAP, "/ivif/bootstrap.py"),
+            _bind(scratch, "/ivif/result", writable=True)]
+
+
+def _read_response(scratch):
+    try:
+        path = resolve_asset(scratch, "response.json")
+        if path.stat().st_size > 16 * 1024 * 1024:
+            raise ValueError("The model response exceeds 16 MiB.")
+        response = json.loads(path.read_text(encoding="utf-8"))
+    except (AssetError, OSError, ValueError) as error:
+        raise RunnerError(f"Model response is missing or invalid: {error}") from error
+    if not isinstance(response, dict):
+        raise RunnerError("The model response must be a JSON object.")
+    return response
+
+
+def _names(value, supported):
+    return (isinstance(value, list) and bool(value)
+            and all(isinstance(name, str) and name in supported for name in value)
+            and len(value) == len(set(value)))
+
+
+def describe_model(package: Path, entry: str, image: str, device: str = "cpu") -> dict:
+    with TemporaryDirectory(prefix="ivif-describe-") as folder:
+        scratch = Path(folder)
+        mounts = _entry_mounts(package, entry, scratch)
+        _docker_run(image, device, ["-B", "/ivif/bootstrap.py", "describe", entry],
+                    mounts, DESCRIBE_TIMEOUT)
+        description = _read_response(scratch)
+    if (set(description) != {"inputs", "artifacts"}
+            or not _names(description["inputs"], MODEL_INPUTS)
+            or not _names(description["artifacts"], MODEL_ARTIFACTS)):
+        raise RunnerError("describe() must declare supported inputs and artifacts as unique lists.")
+    return description
+
+
+def _verify_inputs(data_root, samples):
+    verified = {}
+    for sample in samples:
+        for modality in MODEL_INPUTS:
+            asset = sample[modality]
+            relative, digest = asset["path"], asset["sha256"]
+            if relative not in verified:
+                try:
+                    with resolve_asset(data_root, relative).open("rb") as stream:
+                        verified[relative] = file_digest(stream, "sha256").hexdigest()
+                except (AssetError, OSError) as error:
+                    raise RunnerError(f"Cannot read staged model input {relative}: {error}") from error
+            if verified[relative] != digest:
+                raise RunnerError(f"Staged model input no longer matches its digest: {relative}")
+
+
+def _accept_artifact(scratch, output, sample, kind, relative):
+    directory, extension = MODEL_ARTIFACTS[kind]
+    if not isinstance(relative, str) or PurePosixPath(relative).suffix.lower() != extension:
+        raise ValueError(f"{kind} must reference a {extension} file.")
+    source = resolve_asset(scratch, relative)
+    if extension == ".png":
+        with Image.open(source) as artifact:
+            artifact.load()
+            if artifact.format != "PNG":
+                raise ValueError(f"{kind} must be PNG data.")
+            visible = sample["visible"]
+            if "width" in visible and "height" in visible:
+                if artifact.size != (visible["width"], visible["height"]):
+                    raise ValueError(f"{kind} dimensions differ from the staged source.")
+            if kind == "segmentation_mask" and artifact.mode not in {"L", "P"}:
+                raise ValueError("Segmentation masks must store class indices.")
+    filename = sha256(sample["sample_key"].encode("utf-8")).hexdigest() + extension
+    destination = output / directory / filename
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(source, destination)
+    return f"{directory}/{filename}"
+
+
+def _accept_results(scratch, output, samples, artifacts):
+    response = _read_response(scratch)
+    if not isinstance(response.get("samples"), list) or set(response) != {"samples"}:
+        raise RunnerError("infer() must return a samples array.")
+    requested = {sample["sample_key"]: sample for sample in samples}
+    returned = {}
+    for row in response["samples"]:
+        key = row.get("sample_key") if isinstance(row, Mapping) else None
+        if not isinstance(key, str) or key not in requested or key in returned:
+            raise RunnerError("The model returned an unknown or duplicate sample key.")
+        returned[key] = row
+
+    accepted = []
+    for key, sample in requested.items():
+        row = returned.get(key, {})
+        paths = row.get("artifacts", {})
+        result = {"sample_key": key, "artifacts": {}}
+        try:
+            if not set(row).issubset({"sample_key", "artifacts", "error"}):
+                raise ValueError("Model result has unrecognized fields.")
+            if "error" in row:
+                raise ValueError(str(row["error"])[:600])
+            if not isinstance(paths, dict) or set(paths) != set(artifacts):
+                raise ValueError("The model did not return all requested artifacts for this sample.")
+            result["artifacts"] = {
+                kind: _accept_artifact(scratch, output, sample, kind, paths[kind]) for kind in artifacts
+            }
+        except (ValueError, OSError, SyntaxError, Image.DecompressionBombError) as error:
+            result["error"] = str(error)
+        accepted.append(result)
+    return {"samples": accepted}
+
+
+def infer_model(package: Path, entry: str, image: str, data_root: Path, weight: Path | None,
+                output: Path, request: dict) -> dict:
+    artifacts = request["artifacts"]
+    if not _names(artifacts, MODEL_ARTIFACTS):
+        raise RunnerError("Inference requires a list of supported artifacts.")
+    _verify_inputs(data_root, request["samples"])
+    samples = [
+        dict(sample, seed=sample_seed(request["seed"], sample["sample_key"]))
+        for sample in request["samples"]
+    ]
+    if len(samples) != len({sample["sample_key"] for sample in samples}):
+        raise RunnerError("Inference request contains duplicate sample keys.")
+    output.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="model-", dir=output) as folder:
+        scratch = Path(folder)
+        scratch_output = scratch / "result"
+        scratch_output.mkdir()
+        invocation = scratch / "request.json"
+        command_request = {
+            **request, "samples": samples, "data_root": "/ivif/input", "output_dir": "/ivif/result",
+            "weight_path": "/ivif/checkpoint" if weight is not None else None,
+        }
+        invocation.write_text(json.dumps(command_request, ensure_ascii=False, allow_nan=False),
+                              encoding="utf-8")
+        mounts = _entry_mounts(package, entry, scratch_output)
+        mounts.extend([_bind(data_root, "/ivif/input"), _bind(invocation, "/ivif/request.json")])
+        if weight is not None:
+            mounts.append(_bind(weight, "/ivif/checkpoint"))
+        _docker_run(image, request["device"], ["-B", "/ivif/bootstrap.py", "infer", entry],
+                    mounts, INFERENCE_TIMEOUT)
+        return _accept_results(scratch_output, output, samples, artifacts)

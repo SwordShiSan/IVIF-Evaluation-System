@@ -1,0 +1,31 @@
+FROM python:3.11-slim-bookworm@sha256:ef56ae98435cc40d8a27020b0b32a9941515acd5840f0fba34858bb34dd362d1 AS model
+
+ARG TORCH_CHANNEL=cpu
+ARG TORCH_VERSION=2.7.1
+ARG TORCHVISION_VERSION=0.22.1
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    TORCH_HOME=/ivif/cache/torch \
+    XDG_CACHE_HOME=/ivif/cache \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PIP_TIMEOUT=150 \
+    PIP_RETRIES=8
+
+WORKDIR /opt/ivif
+RUN --mount=type=cache,target=/root/.cache/pip python -m pip install 'pip==26.3'
+RUN --mount=type=cache,target=/root/.cache/pip python -m pip install \
+      --index-url "https://download.pytorch.org/whl/${TORCH_CHANNEL}" \
+      "torch==${TORCH_VERSION}" "torchvision==${TORCHVISION_VERSION}" \
+      'numpy==2.2.6' 'Pillow==11.3.0'
+RUN --mount=type=cache,target=/root/.cache/pip python -m pip install \
+      'einops==0.8.1' 'opencv-python-headless==4.12.0.88' 'tqdm==4.67.1'
+
+CMD ["python"]
+
+FROM model AS iqa
+COPY requirements.txt requirements-inference.txt ./
+RUN --mount=type=cache,target=/root/.cache/pip python -m pip install -r requirements-inference.txt \
+    && python -m pip install --force-reinstall --no-deps 'opencv-python-headless==4.12.0.88'
+
+FROM model AS runtime
