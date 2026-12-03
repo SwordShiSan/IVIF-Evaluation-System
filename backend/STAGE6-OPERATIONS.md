@@ -36,12 +36,12 @@ python -m evaluation.backup restore "../../运行产物/阶段6/backup.zip" "../
 若服务端 Docker daemon 不可访问，在远端登录后设置 `IVIF_REMOTE_ROOT` 为明确获准的项目子目录，然后运行：
 
 ```bash
-export IVIF_REMOTE_ROOT=/nas/lailihao103/projects/IVIF-Evaluation-System-All
+export IVIF_REMOTE_ROOT=/nas/lailihao103/projects/IVIF-Evaluation-System-Stage6
 cd "$IVIF_REMOTE_ROOT"
 bash backend/scripts/remote_gpu_prepare.sh check
 ```
 
-脚本首先在获准根目录下创建并删除唯一临时写探针；失败会立即停止，不会尝试 sudo、换写路径或修改 Conda 系统安装。通过后，Conda 环境、Conda/pip 缓存、Torch/IQA 缓存及临时文件都位于 `.environment/` 下。它创建 Python 3.11 前缀环境，安装 PyTorch 2.7.1 / torchvision 0.22.1 CUDA 12.6、仓库推理依赖及 SegFormer 的 MMCV 兼容依赖，激活后检查依赖并核实 GPU。`conda env create --prefix` 采用显式前缀，包缓存与环境位置用 `CONDA_PKGS_DIRS` 和 `CONDA_ENVS_PATH` 固定到项目树。[Conda 前缀环境](https://docs.conda.io/projects/conda/en/stable/user-guide/tasks/manage-environments.html) · [Conda 缓存位置](https://docs.conda.io/projects/conda/en/stable/user-guide/configuration/settings.html)
+脚本首先在获准根目录下创建并删除唯一临时写探针；失败会立即停止，不会尝试 sudo、换写路径或修改系统环境。若远端已有 Conda，则在 `.environment/ivif-gpu` 创建 Python 3.11 前缀环境；否则用远端现有 Python 在 `.environment/venv` 建项目内 venv。两种方式都将环境、包缓存、Torch/IQA 缓存及临时文件放在该项目目录，并安装 CUDA 12.6 PyTorch、CLIP、Ultralytics、仓库推理依赖及 SegFormer 的 MMCV 兼容依赖，最后检查依赖并核实 GPU。[Conda 前缀环境](https://docs.conda.io/projects/conda/en/stable/user-guide/tasks/manage-environments.html) · [Conda 缓存位置](https://docs.conda.io/projects/conda/en/stable/user-guide/configuration/settings.html)
 
 GPU 接收冻结验收命令：
 
@@ -49,7 +49,7 @@ GPU 接收冻结验收命令：
 bash backend/scripts/remote_gpu_prepare.sh acceptance
 ```
 
-远程执行需先在获准项目目录内提供代码、受 SHA-256 冻结的模型包/权重、最小样本以及相同数据集清单；由使用者按机构存储权限放置并设置 `IVIF_DATA_ROOT`、`IVIF_CATALOG_ROOT`、`IVIF_MODEL_ROOT`、`IVIF_STATE_ROOT`、`IVIF_IQA_CACHE`、`IVIF_AUX_ROOT` 和 `IVIF_DOWNSTREAM_DEFAULTS`。远端不启动公开监听。需要浏览时，API 绑定 loopback 并通过 SSH `-L` 端口转发。
+远程执行需先在获准项目目录内提供代码、受 SHA-256 冻结的模型包/权重、最小样本以及相同数据集清单；设置 `IVIF_DATA_ROOT`、`IVIF_CATALOG_ROOT`、`IVIF_MODEL_ROOT`、`IVIF_STATE_ROOT`、`IVIF_IQA_CACHE`、`IVIF_AUX_ROOT` 和 `IVIF_DOWNSTREAM_DEFAULTS`。若还提供参考 YOLO/SegFormer 资产根目录，设置 `IVIF_REFERENCES`，验收脚本会在运行前登记对应默认权重。远端不启动公开监听。需要浏览时，API 绑定 loopback 并通过 SSH `-L` 端口转发。
 
 如果模型包代码可信且该服务由单一研究者操作，可设置 `IVIF_RUNNER_MODE=trusted-local` 让适配器在 Conda 环境的子进程直接运行；默认保持 Docker runner。直接模式不具备容器隔离，禁止在其中运行未审查的第三方模型包。Conda 环境或项目写权限缺失时，应记录为环境阻塞并由目录管理员修正访问控制后重试；不得把数据、权重、缓存或结果写到获准根目录之外。
 
