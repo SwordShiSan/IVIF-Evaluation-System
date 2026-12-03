@@ -43,6 +43,11 @@ export CONDA_PKGS_DIRS="$env_root/conda-pkgs" CONDA_ENVS_PATH="$env_root/envs"
 export XDG_CACHE_HOME="$env_root/cache" TORCH_HOME="$env_root/torch"
 export MPLCONFIGDIR="$env_root/matplotlib" YOLO_CONFIG_DIR="$env_root/yolo"
 export PIP_CACHE_DIR="$env_root/pip-cache" PYTHONDONTWRITEBYTECODE=1
+# The host's inherited proxy and pip mirror are unavailable from this node;
+# use the directly verified public indexes for this isolated setup process.
+unset HTTP_PROXY HTTPS_PROXY ALL_PROXY http_proxy https_proxy all_proxy
+unset PIP_INDEX_URL PIP_EXTRA_INDEX_URL PIP_TRUSTED_HOST
+export PIP_CONFIG_FILE=/dev/null
 
 if command -v conda >/dev/null 2>&1; then
   eval "$(conda shell.bash hook)"
