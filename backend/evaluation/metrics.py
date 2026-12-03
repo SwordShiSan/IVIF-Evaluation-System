@@ -1,12 +1,13 @@
 """Registered fusion and no-reference image quality metrics."""
 
-import hashlib
 import importlib.util
 import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable, Mapping
+
+from .hashing import file_digest
 
 
 @dataclass(frozen=True)
@@ -185,7 +186,7 @@ def _prepare_iqa(metric: MetricSpec, device: str, cache_dir: Path | None) -> Met
     if metric.id == "clipiqa+":
         backbone = iqa_resource_paths(metric.id, cache_dir)[1]
         with backbone.open("rb") as stream:
-            checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+            checksum = file_digest(stream, "sha256").hexdigest()
         if checksum != _CLIP_SHA256:
             raise RuntimeError(f"IQA checkpoint SHA-256 mismatch: {backbone}")
 

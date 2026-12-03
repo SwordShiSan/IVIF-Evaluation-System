@@ -59,6 +59,7 @@ if command -v conda >/dev/null 2>&1; then
       'torch==2.7.1' 'torchvision==0.22.1'
     conda run --prefix "$prefix" python -m pip install -r "$project_root/backend/requirements-inference.txt" \
       'openai-clip==1.0.1' 'ultralytics==8.3.40'
+    conda run --prefix "$prefix" python -m pip install 'wheel==0.45.1'
     conda run --prefix "$prefix" python -m pip install --no-build-isolation 'mmcv==1.3.0'
   fi
   conda activate "$prefix"
@@ -79,6 +80,7 @@ else
       'torch==2.7.1' 'torchvision==0.22.1'
     python -m pip install -r "$project_root/backend/requirements-inference.txt" \
       'openai-clip==1.0.1' 'ultralytics==8.3.40'
+    python -m pip install 'wheel==0.45.1'
     python -m pip install --no-build-isolation 'mmcv==1.3.0'
     touch "$env_root/venv-ready"
   fi
@@ -95,7 +97,12 @@ PY
 
 if [[ "${1:-check}" == "acceptance" ]]; then
   cd "$project_root/backend"
+  device="${IVIF_ACCEPTANCE_DEVICE:-cuda:0}"
+  # The user's authorized acceptance root is on NFS. DELETE mode avoids WAL
+  # sidecar semantics there; the frozen checks run as one sequential worker.
+  export IVIF_SQLITE_JOURNAL_MODE=DELETE
   export IVIF_RUNNER_MODE=trusted-local
+  export IVIF_DESCRIBE_TIMEOUT_SECONDS="${IVIF_DESCRIBE_TIMEOUT_SECONDS:-900}"
   export IVIF_WORKER_MAX_ATTEMPTS="${IVIF_WORKER_MAX_ATTEMPTS:-2}"
   export IVIF_WORKER_LEASE_SECONDS="${IVIF_WORKER_LEASE_SECONDS:-30}"
   export IVIF_WORKER_RUN_TIMEOUT_SECONDS="${IVIF_WORKER_RUN_TIMEOUT_SECONDS:-7200}"
@@ -103,9 +110,9 @@ if [[ "${1:-check}" == "acceptance" ]]; then
     python -m evaluation.model_stage_downstream --references "$IVIF_REFERENCES" \
       --dataset m3fd --dataset fmb --dataset msrs
   fi
-  python -m evaluation.check_stage3 --device cuda:0 \
+  python -m evaluation.check_stage3 --device "$device" \
     --package "${IVIF_MTFUSION_PACKAGE:-mtfusion-sam-directory}" \
     --weight "${IVIF_MTFUSION_WEIGHT:-fdsc_TA_TR_epoch-46.pth}"
-  python -m evaluation.check_stage4 --device cuda:0
-  python -m evaluation.check_stage2 --device cuda:0 --adafusion-weight adafusion-checkpoint.pth
+  python -m evaluation.check_stage4 --device "$device"
+  python -m evaluation.check_stage2 --device "$device" --adafusion-weight adafusion-checkpoint.pth
 fi

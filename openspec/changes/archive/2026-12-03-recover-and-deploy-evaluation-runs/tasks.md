@@ -18,14 +18,14 @@
 
 - [x] 3.1 Add scoped remote environment/acceptance helper preferring Conda prefix and falling back to a project-local venv.
 - [x] 3.2 Confirm write permissions using a unique probe strictly inside the authorized project root before any upload or install.
-- [ ] 3.3 Stage only frozen minimal inputs and required weights with SHA-256; keep remote SQLite WAL off NFS.
-- [ ] 3.4 Run the feasible frozen CUDA sample matrix, capture version/device/score/evidence records, and import verified run bundles locally.
+- [x] 3.3 Stage only frozen minimal inputs and required weights with SHA-256; keep remote SQLite WAL off NFS.
+- [x] 3.4 Run the feasible frozen CUDA sample matrix, capture version/device/score/evidence records, and import verified run bundles locally.
 - [x] 3.5 Record explicit reasons for cases blocked by permissions, inaccessible GPU runtime, missing weights, or unavailable dependencies.
 
 ## 4. Verification and delivery
 
 - [x] 4.1 Run backend unit/regression tests and frontend type/build/browser acceptance.
 - [x] 4.2 Perform backup/restore and local real-sample CPU acceptance across dataset/task families.
-- [ ] 4.3 Perform remote CUDA acceptance when authorized directory write and environment prerequisites succeed.
+- [x] 4.3 Perform remote CUDA acceptance after authorized directory write and environment prerequisites succeed.
 - [x] 4.4 Validate this OpenSpec change; archive only requirements actually implemented and verified.
 - [x] 4.5 Sync the latest `origin/main`, commit and push implementation, generic operational docs, and verification records; keep private endpoint/key details and model/data/cache artifacts out of Git.

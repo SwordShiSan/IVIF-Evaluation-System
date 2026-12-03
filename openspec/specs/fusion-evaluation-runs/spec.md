@@ -15,32 +15,32 @@ The service SHALL register local model packages and select compatible providers 
 
 ### Requirement: Execute a frozen run
 
-The API and worker SHALL preserve the verified dataset version, input and model digests, device, requested metrics and seed for each run.
+The API and worker SHALL preserve the verified dataset version, input and model digests, device, requested metrics and seed for each run. Worker attempts SHALL have a renewable lease and fencing token. An expired attempt SHALL be recoverable within a bounded retry policy, and only the current owner SHALL publish its output directory or terminal result.
 
-#### Scenario: Retry a submission
+#### Scenario: Recover a worker interruption
 
-- GIVEN a submission has already been accepted with an idempotency key
-- WHEN the same request is submitted again
-- THEN the service SHALL return the existing run identifier
+- GIVEN a run is RUNNING and its worker stops renewing the lease
+- WHEN another worker claims the expired run within the retry limit
+- THEN it SHALL use the same frozen snapshot, receive a new attempt number and fencing token, and write to an isolated attempt directory
 
-#### Scenario: A requested input changes
+#### Scenario: Reject a stale worker
 
-- GIVEN a run has frozen the digest of a source image
-- WHEN its actual bytes differ
-- THEN the worker SHALL report the discrepancy without evaluating the changed image
+- GIVEN a worker has lost its lease after another worker reclaimed the run
+- WHEN the stale worker finishes inference
+- THEN its artifacts and terminal status SHALL NOT replace or finalize the current attempt
+
+#### Scenario: Exhaust retry attempts
+
+- GIVEN every allowed attempt expires or fails before publishing
+- WHEN recovery observes that the attempt limit is reached
+- THEN the run SHALL reach a terminal FAILED state with its last recovery reason and attempt count
 
 ### Requirement: Publish complete metric coverage
 
-The worker SHALL calculate eligible Python reference metrics and export per-sample and aggregate results with scope, device and result status.
+The worker SHALL calculate eligible Python reference metrics and export per-sample and aggregate results with scope, device and result status. Each successful publication SHALL reference one immutable attempt output directory; older run records without an output-directory reference SHALL retain the legacy output path.
 
-#### Scenario: Evaluate a degradation group
+#### Scenario: Preserve earlier run downloads
 
-- GIVEN an IQA-only DDL-12 scope with a selected condition
-- WHEN its fused images are available
-- THEN the worker SHALL evaluate the six requested IQA metrics and preserve the condition in the CSV
-
-#### Scenario: An output or metric resource is unavailable
-
-- GIVEN a planned metric cannot receive its input or initialize its resource
-- WHEN the service detects the failure
-- THEN it SHALL report the reason and retain the planned denominator
+- GIVEN a completed record from before lease-aware publication
+- WHEN a user requests its CSV or image evidence
+- THEN the service SHALL resolve the legacy `runs/<run-id>` path as before

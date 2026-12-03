@@ -1,6 +1,7 @@
 """Run an Ultralytics detector on the generated RGB fusion PNGs."""
 
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -22,7 +23,8 @@ def model_classes(model):
 
 def describe():
     context = protocol()
-    model = YOLO("/ivif/checkpoint.pt", task="detect")
+    checkpoint = os.getenv("IVIF_BOOTSTRAP_CHECKPOINT", "/ivif/checkpoint.pt")
+    model = YOLO(checkpoint, task="detect")
     if model_classes(model) != context["classes"]:
         raise ValueError(f"YOLO checkpoint class order differs: {model_classes(model)}")
     return {"contexts": [context]}

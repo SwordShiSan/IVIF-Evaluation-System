@@ -1,7 +1,6 @@
 """Compare AdaFusion adapter output with the original test.py pipeline."""
 
 from argparse import ArgumentParser
-from hashlib import file_digest
 import json
 from pathlib import Path
 import shutil
@@ -11,6 +10,7 @@ from PIL import Image, ImageChops
 
 from .dataset_assets import resolve_asset
 from .datasets import _digest
+from .hashing import file_digest
 from .model_runner import RunnerError, infer_model, resolve_runtime_image, sample_seed
 from .model_stage_adafusion import stage
 from .run_inputs import checked_path, directory_digest

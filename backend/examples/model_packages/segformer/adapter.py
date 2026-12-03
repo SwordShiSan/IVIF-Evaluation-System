@@ -1,6 +1,7 @@
 """Run the trained SegFormer through the inference API used by test_palette.py."""
 
 import json
+import os
 from pathlib import Path
 
 import numpy as np
@@ -18,7 +19,8 @@ def describe():
 
     context = json.loads((PACKAGE / "protocol.json").read_bytes())
     with FakeTensorMode():
-        checkpoint = torch.load("/ivif/checkpoint", map_location="cpu", weights_only=True, mmap=True)
+        checkpoint = torch.load(os.getenv("IVIF_BOOTSTRAP_CHECKPOINT", "/ivif/checkpoint"),
+                                map_location="cpu", weights_only=True, mmap=True)
     classes = len(context["classes"])
     head = checkpoint["state_dict"]["decode_head.linear_pred.weight"]
     if list(checkpoint["meta"]["CLASSES"]) != context["classes"] or head.shape[0] != classes:

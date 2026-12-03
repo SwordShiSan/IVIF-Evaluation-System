@@ -2,11 +2,12 @@
 
 import argparse
 import ast
-from hashlib import file_digest
 import json
 import math
 from pathlib import Path
 import runpy
+
+from evaluation.hashing import file_digest
 
 
 def _read_json(path):

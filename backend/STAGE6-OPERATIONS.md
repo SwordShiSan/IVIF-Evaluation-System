@@ -18,7 +18,7 @@ API 的 `GET /api/health/live` 表示 Flask 进程存活；`GET /api/health/read
 
 worker 每 10 秒左右续租一次（默认租约 30 秒），每次 claim 生成新的 fencing token 和 attempt 目录。默认最多两次尝试、单次最长两小时。进程被杀后，租约到期可由其他 worker 领取；旧 token 不能提交状态或覆盖新 attempt。可通过 `IVIF_WORKER_LEASE_SECONDS`、`IVIF_WORKER_MAX_ATTEMPTS` 和 `IVIF_WORKER_RUN_TIMEOUT_SECONDS` 调整。
 
-API、worker 和 `state_root` 不要运行在 NFS 上。重新启动 worker 会扫描过期 RUNNING 项；达到重试上限的项会转为 FAILED 并在运行详情中展示 `last_error`。
+常规部署中 API、worker 和 `state_root` 不要运行在 NFS 上。远端冻结验收因授权目录位于 NFS，脚本会设置 `IVIF_SQLITE_JOURNAL_MODE=DELETE`（关闭 WAL sidecar）并串行运行评测检查，不启动并发 API/worker 服务。重新启动 worker 会扫描过期 RUNNING 项；达到重试上限的项会转为 FAILED 并在运行详情中展示 `last_error`。
 
 ## 备份和恢复
 
@@ -41,13 +41,15 @@ cd "$IVIF_REMOTE_ROOT"
 bash backend/scripts/remote_gpu_prepare.sh check
 ```
 
-脚本首先在获准根目录下创建并删除唯一临时写探针；失败会立即停止，不会尝试 sudo、换写路径或修改系统环境。若远端已有 Conda，则在 `.environment/ivif-gpu` 创建 Python 3.11 前缀环境；否则用远端现有 Python 在 `.environment/venv` 建项目内 venv。两种方式都将环境、包缓存、Torch/IQA 缓存及临时文件放在该项目目录，并安装 CUDA 12.6 PyTorch、CLIP、Ultralytics、仓库推理依赖及 SegFormer 的 MMCV 兼容依赖，最后检查依赖并核实 GPU。[Conda 前缀环境](https://docs.conda.io/projects/conda/en/stable/user-guide/tasks/manage-environments.html) · [Conda 缓存位置](https://docs.conda.io/projects/conda/en/stable/user-guide/configuration/settings.html)
+脚本首先在获准根目录下创建并删除唯一临时写探针；失败会立即停止，不会尝试 sudo、换写路径或修改系统环境。若远端已有 Conda，则在 `.environment/ivif-gpu` 创建 Python 3.11 前缀环境；否则用远端现有 Python 在 `.environment/venv` 建项目内 venv。两种方式都将环境、包缓存、Torch/IQA 缓存及临时文件放在该项目目录，并安装 CUDA 12.6 PyTorch、CLIP、Ultralytics、仓库推理依赖及 SegFormer 的 MMCV 兼容依赖，最后检查依赖并核实 GPU。远程验收将模型描述预检超时设为 900 秒，以适应 NAS 冷读权重；可通过 `IVIF_DESCRIBE_TIMEOUT_SECONDS` 覆盖。[Conda 前缀环境](https://docs.conda.io/projects/conda/en/stable/user-guide/tasks/manage-environments.html) · [Conda 缓存位置](https://docs.conda.io/projects/conda/en/stable/user-guide/configuration/settings.html)
 
 GPU 接收冻结验收命令：
 
 ```bash
 bash backend/scripts/remote_gpu_prepare.sh acceptance
 ```
+
+远端默认使用 `cuda:0`；共享 GPU 显存不足时，可将 `IVIF_ACCEPTANCE_DEVICE` 设为另一张可用卡（例如 `cuda:8`），脚本会将同一设备传给三组冻结样本检查。
 
 远程执行需先在获准项目目录内提供代码、受 SHA-256 冻结的模型包/权重、最小样本以及相同数据集清单；设置 `IVIF_DATA_ROOT`、`IVIF_CATALOG_ROOT`、`IVIF_MODEL_ROOT`、`IVIF_STATE_ROOT`、`IVIF_IQA_CACHE`、`IVIF_AUX_ROOT` 和 `IVIF_DOWNSTREAM_DEFAULTS`。若还提供参考 YOLO/SegFormer 资产根目录，设置 `IVIF_REFERENCES`，验收脚本会在运行前登记对应默认权重。远端不启动公开监听。需要浏览时，API 绑定 loopback 并通过 SSH `-L` 端口转发。
 

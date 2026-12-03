@@ -1,6 +1,7 @@
 """SQLite-backed model versions, frozen previews and asynchronous runs."""
 
 from datetime import datetime, timedelta, timezone
+import os
 from uuid import uuid4
 
 from sqlalchemy import JSON, Column, Integer, MetaData, String, Table, create_engine, select
@@ -40,12 +41,15 @@ def now():
 class RunStore:
     def __init__(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
+        journal_mode = os.environ.get("IVIF_SQLITE_JOURNAL_MODE", "WAL").upper()
+        if journal_mode not in {"WAL", "DELETE"}:
+            raise ValueError("IVIF_SQLITE_JOURNAL_MODE must be WAL or DELETE")
         self.engine = create_engine(
             URL.create("sqlite", database=str(path)), poolclass=NullPool, connect_args={"timeout": 10},
         )
 
         with self.engine.begin() as connection:
-            connection.exec_driver_sql("PRAGMA journal_mode = WAL")
+            connection.exec_driver_sql(f"PRAGMA journal_mode = {journal_mode}")
             # Serialize schema initialization when API and worker start together.
             connection.exec_driver_sql("BEGIN IMMEDIATE")
             schema.create_all(connection)

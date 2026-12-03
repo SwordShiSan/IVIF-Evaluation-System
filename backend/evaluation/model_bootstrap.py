@@ -1,12 +1,21 @@
 """Container-side bridge between the evaluation worker and a model package."""
 
 from argparse import ArgumentParser
-from hashlib import file_digest
+import hashlib
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 import os
 from pathlib import Path
 import sys
+
+try:
+    from hashlib import file_digest
+except ImportError:  # Python 3.10 compatibility for direct-file container execution.
+    def file_digest(fileobj, digest="sha256"):
+        result = hashlib.new(digest)
+        for chunk in iter(lambda: fileobj.read(1024 * 1024), b""):
+            result.update(chunk)
+        return result
 
 
 def main():

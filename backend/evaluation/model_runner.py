@@ -4,7 +4,7 @@ from collections.abc import Mapping
 import csv
 import hashlib
 from importlib.metadata import PackageNotFoundError, version
-from hashlib import file_digest, sha256
+from hashlib import sha256
 from io import StringIO
 import json
 import os
@@ -19,6 +19,7 @@ from uuid import uuid4
 from PIL import Image
 
 from .dataset_assets import AssetError, resolve_asset
+from .hashing import file_digest
 
 
 MODEL_INPUTS = frozenset({"infrared", "visible"})
@@ -27,7 +28,7 @@ DOWNSTREAM_ARTIFACTS = {"detection": "detections", "segmentation": "segmentation
 MODEL_ARTIFACTS = {"fused_image": ("fused", ".png"), "detections": ("detections", ".json"),
                    "segmentation_mask": ("segmentation", ".png")}
 BOOTSTRAP = Path(__file__).with_name("model_bootstrap.py")
-DESCRIBE_TIMEOUT = 120
+DESCRIBE_TIMEOUT = max(1, int(os.getenv("IVIF_DESCRIBE_TIMEOUT_SECONDS", "120")))
 INFERENCE_TIMEOUT = 1800
 
 
@@ -116,10 +117,13 @@ def _docker_run(image, device, arguments, mounts, timeout):
         command = [sys.executable]
         command.extend(local_path(argument) for argument in arguments)
         environment = os.environ.copy()
+        checkpoint = next((local_path(path) for path in paths
+                           if path.startswith("/ivif/checkpoint")), "/ivif/checkpoint.pt")
         environment.update({
             "IVIF_BOOTSTRAP_MODEL_ROOT": local_path("/ivif/model"),
             "IVIF_BOOTSTRAP_RESULT_ROOT": local_path("/ivif/result"),
             "IVIF_BOOTSTRAP_REQUEST": local_path("/ivif/request.json"),
+            "IVIF_BOOTSTRAP_CHECKPOINT": checkpoint,
         })
         try:
             with TemporaryFile() as errors:

@@ -44,4 +44,35 @@ MTFusion 登记时须将 `IVIF_CPU_IMAGE` 指向 `ivif-evaluation-mtfusion:cpu`�
 
 ## 远端 GPU
 
-只读检查确认远端 RTX 3090 主机能访问 CUDA，但该主机缺少本项目依赖和 Conda。对话已授权的根目录 `/nas/lailihao103/projects/IVIF-Evaluation-System-All/` 内唯一写入探针返回 `write_probe=denied`，所以没有上传仓库/数据/权重、创建环境或启动服务。待该目录授权可写后，按 [远端 Conda 流程](STAGE6-OPERATIONS.md#远端-gpu-conda-优先)继续 GPU 验收；连接信息保存在本地私有文件，不进仓库。
+本轮确认原目录不可写后，按用户授权新建了项目隔离目录 `/nas/lailihao103/projects/IVIF-Evaluation-System-Stage6`。远端使用 Python 3.10.15 项目 venv、PyTorch 2.7.1+cu126、pyiqa 0.1.17 和 RTX 3090 `cuda:8`；`pip check` 与 CUDA 可用性检查通过。因该路径位于 NFS，验收禁用 SQLite WAL 并串行运行 worker。最小资产包共 189 个文件、5,843,415,040 字节，SHA-256 全量校验通过；数据仅包含冻结样本、标签与所需 SAM 图，未上传完整数据集。
+
+远端真实 GPU 已完成的任务：
+
+| 任务 | 运行 ID | 结果 |
+|---|---|---|
+| MTFusion 原生 M3FD 检测：`00048`,`00736` | `5a3d2cd51c394478b6dcdeceaad39dd0` | `SUCCEEDED`；11 个目标、11 个预测；36 条融合/IQA；mAP@0.50 `0.96975`，mAP@0.50:0.95 `0.7644619048` |
+| MTFusion 原生 FMB 分割：`00043`,`00044` | `7cc96e7b9e5040e390cc0accc3620897` | `SUCCEEDED`；960,000 有效像素；36 条融合/IQA；mIoU `0.5303103932` |
+| AdaFusion + 默认 YOLO：M3FD `00048`,`00736` | `b62ccd0d1a7245c8a0aeeadebe0ef0ee` | `SUCCEEDED`；40 条结果；mAP@0.50 `0.995`，mAP@0.50:0.95 `0.7853636364`；默认 YOLO 权重摘要核对通过 |
+| AdaFusion + 默认 SegFormer：FMB `00043`,`00044` | `308e9f01473f46cbb1164cd2d64abb3c` | `SUCCEEDED`；38 条结果；960,000 有效像素；mIoU `0.4760774651`；FMB 权重摘要核对通过 |
+| AdaFusion + 默认 SegFormer：MSRS `00004N`,`00008N` | `d56f840a7b704bb18083f6e1a1c0adcb` | `SUCCEEDED`；38 条结果；mIoU `0.5357067736`；MSRS 权重摘要核对通过 |
+
+阶段二 AdaFusion 和像素平均模型的 GPU 运行也全部成功。每个常规数据集运行 36 条融合/IQA，DDL-12 每个退化条件运行 12 条 IQA：
+
+| 模型 | 数据集与范围 | 运行 ID | 结果 |
+|---|---|---|---|
+| AdaFusion | FMB `val` | `23216aa0a7e9473cb9aca03c700e46ac` | 36/36 成功 |
+| AdaFusion | DDL-12 `llsn` | `d76f139bdcd649e0b757d9bff0043595` | 12/12 成功 |
+| AdaFusion | DDL-12 `rhrn` | `117534bd59c64a44b3071e67355d8e68` | 12/12 成功 |
+| AdaFusion | LLVIP `val` | `95e56ef5161d487f9b6d6008e3a14a77` | 36/36 成功 |
+| 像素平均 | FMB `val` | `c13dbe273f1d4d9da27a183f49395142` | 36/36 成功 |
+| 像素平均 | DDL-12 `llsn` | `f46351446c134ef8b60aa2802922b50a` | 12/12 成功 |
+| 像素平均 | DDL-12 `rhrn` | `4e0845a2b356422abe84c96138d4a7e2` | 12/12 成功 |
+| 像素平均 | LLVIP `val` | `8bcd8052a0fa4996a78b644c26fce395` | 36/36 成功 |
+
+### 同图 CPU/GPU 指标复核
+
+对全部 13 个 GPU 运行保留的融合 PNG 执行了参考脚本 CPU 复算：372/372 项可比记录均有结果、无跳过项。216 项传统融合分数与参考实现一致（容差 `1e-6`）；SSIM 最大绝对差 `3.54e-7`。IQA 因 CPU/GPU 推理数值差异，有 138 项超过 `1e-6` 严格容差，绝对差最大值分别为 BRISQUE `0.06025`、CLIPIQA+ `0.000265`、MUSIQ `0.008864`、NIQE `0.001646`、PIQE `0.07387`、TReS `0.01156`。这份报告用于记录设备差异；它们不是融合/任务评测运行失败。逐项对照保存为本地 `运行产物/阶段6/gpu-acceptance/cpu-reference-check.json`。
+
+13 个运行目录、融合图、预测、CSV 与参考对照报告已打包导入 `运行产物/阶段6/gpu-acceptance/`；归档 SHA-256：`b00b5c0ec660a12f9e2e7c72bd0fb78974037e1540cf1c52aeb9e0f50fef6277`。归档不纳入 Git。GPU 任务矩阵最终均为 `SUCCEEDED`，所有逐图指标行状态均为 `ok`。
+
+完整性检查、CPU 环境的 66 项后端 unittest、全部 13 项 GPU 运行和同图参考复算均已完成。共享 GPU 的 cuda:0 曾因其他进程占用显存导致一次 MTFusion 运行部分失败；改用当时空闲的 cuda:8 后完整矩阵通过。远端资产、环境、SQLite 和运行产物均保存在用户授权的 Stage6 目录，不入 Git。
