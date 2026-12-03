@@ -9,6 +9,7 @@ from .auxiliary_assets import attach_auxiliary_inputs, load_auxiliary_manifest, 
 from .datasets import _digest
 from .downstream import MissingDownstream, resolve_downstream, task_request
 from .history import RunHistory, run_item
+from .deployed_catalog import check_submission, deployed_catalog
 from .metrics import METRICS, TASK_FAMILIES, iqa_resource_paths, probe_metrics
 from .model_runner import (
     DOWNSTREAM_ARTIFACTS, MODEL_INPUTS, RunnerError, describe_model, probe_device,
@@ -152,7 +153,8 @@ def preview_run(settings, store, data):
     if model is None:
         raise RunInputError("Unknown model_id")
     manifest = load_manifest(settings, data.get("dataset_id"))
-    scope = text_field(data.get("scope", manifest["default_scope"]), "scope")
+    available = deployed_catalog(manifest)
+    scope = text_field(data.get("scope", available["default_scope"]), "scope")
     condition = data.get("condition")
     if condition is not None:
         text_field(condition, "condition")
@@ -168,7 +170,7 @@ def preview_run(settings, store, data):
     capabilities = package["capabilities"]
     contexts = _compatible_contexts(capabilities, manifest)
     selected = _chosen_metrics(manifest, data)
-    samples = select_samples(manifest, scope, condition, data.get("sample_ids"))
+    samples = select_samples(available, scope, condition, data.get("sample_ids"))
     task_ids = [key for key in selected if METRICS[key].family in TASK_FAMILIES]
     task = next((family for family in manifest["protocol"]["allowed_metrics"]
                  if family in TASK_FAMILIES), None)
@@ -318,8 +320,10 @@ def create_app(settings=None):
             if frozen is None:
                 raise RunInputError("Unknown preview_id")
             snapshot = frozen["snapshot"]
-            if load_manifest(settings, snapshot["dataset_id"])["manifest_sha256"] != snapshot["manifest_sha256"]:
+            manifest = load_manifest(settings, snapshot["dataset_id"])
+            if manifest["manifest_sha256"] != snapshot["manifest_sha256"]:
                 raise RunInputError("Dataset manifest changed after preview")
+            check_submission(manifest, snapshot)
             verify_package(settings, snapshot["model"])
             if snapshot.get("downstream"):
                 verify_package(settings, snapshot["downstream"]["model"])

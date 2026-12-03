@@ -8,6 +8,7 @@ from flask import Blueprint, abort, jsonify, render_template, request, send_file
 
 from .comparison import compare
 from .dataset_specs import DATASETS
+from .deployed_catalog import deployed_catalog
 from .history import STATUSES, run_item
 from .review import Review, ReviewError, class_palette, image_bytes, report_image
 from .run_inputs import checked_path, load_manifest
@@ -45,9 +46,10 @@ def workbench_blueprint(settings, history):
         for spec in DATASETS:
             if not (settings.catalog_root / f"{spec.dataset_id}.json").is_file():
                 continue
-            manifest = load_manifest(settings, spec.dataset_id)
+            manifest = deployed_catalog(load_manifest(settings, spec.dataset_id))
             items.append({key: manifest[key] for key in ("dataset_id", "dataset_version", "default_scope",
                                                         "protocol", "manifest_sha256")} | {
+                "deployed_only": manifest.get("deployed_only", False),
                 "scopes": {key: {field: value for field, value in scope.items() if field != "samples"}
                            for key, scope in manifest["scopes"].items()},
             })
@@ -56,7 +58,7 @@ def workbench_blueprint(settings, history):
     @routes.get("/api/datasets/<dataset_id>/samples")
     def catalog_samples(dataset_id):
         limit, offset = _page()
-        manifest = load_manifest(settings, dataset_id)
+        manifest = deployed_catalog(load_manifest(settings, dataset_id))
         scope = request.args.get("scope", manifest["default_scope"])
         condition = request.args.get("condition")
         if scope not in manifest["scopes"]:

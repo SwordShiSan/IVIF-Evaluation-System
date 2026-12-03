@@ -1,0 +1,2 @@
+## Decisions
+Use one loopback Waitress service to serve Flask routes and Vue, with HTTP Basic authentication enabled only in the deployment entry point. Supervisor manages Waitress and one worker. Restore the existing state on an explicitly nominated local filesystem with WAL. Keep originals and backups on NAS. An optional catalog overlay lists staged sample keys bound to the original manifest digests. Apply the overlay to discovery, preview, and submission without changing the frozen sample identity.

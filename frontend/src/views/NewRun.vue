@@ -223,6 +223,7 @@ async function submit() {
           <span class="tag">配对 {{ eligibleScope.paired_count }}</span>
           <span v-if="supportsTask" class="tag">已标注 {{ eligibleScope.annotated_count }}</span>
         </div>
+        <p v-if="chosen?.deployed_only" class="muted">服务器已部署样本：{{ eligibleScope?.planned_count ?? 0 }} 个</p>
         <div v-if="showSamples" class="sample-picker">
           <p v-if="needsCondition" class="notice">选择具体退化条件后可选取单张样本。</p>
           <template v-else>

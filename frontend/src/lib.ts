@@ -16,6 +16,7 @@ export interface Scope {
 }
 
 export interface Dataset {
+  deployed_only?: boolean
   dataset_id: string
   dataset_version: string
   default_scope: string
