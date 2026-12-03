@@ -28,4 +28,4 @@
 - [x] 4.2 Perform backup/restore and local real-sample CPU acceptance across dataset/task families.
 - [ ] 4.3 Perform remote CUDA acceptance when authorized directory write and environment prerequisites succeed.
 - [x] 4.4 Validate this OpenSpec change; archive only requirements actually implemented and verified.
-- [ ] 4.5 Sync the latest `origin/main`, commit and push implementation, generic operational docs, and verification records; keep private endpoint/key details and model/data/cache artifacts out of Git.
+- [x] 4.5 Sync the latest `origin/main`, commit and push implementation, generic operational docs, and verification records; keep private endpoint/key details and model/data/cache artifacts out of Git.
