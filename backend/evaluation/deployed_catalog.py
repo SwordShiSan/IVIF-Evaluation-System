@@ -24,10 +24,15 @@ def deployed_catalog(manifest):
     keys = set(record["sample_keys"])
     scopes = {}
     metrics = manifest["protocol"]["allowed_metrics"]
+    if manifest["dataset_id"] == "llvip":
+        metrics = [metric for metric in metrics if metric != "detection"]
     for scope, data in manifest["scopes"].items():
         samples = [sample for sample in data["samples"] if sample["sample_key"] in keys]
         if not samples:
             continue
+        if manifest["dataset_id"] == "llvip":
+            samples = [dict(sample, eligible_metrics=[metric for metric in sample["eligible_metrics"]
+                                                      if metric in metrics]) for sample in samples]
         summary = _summarize(samples, metrics)
         groups = defaultdict(list)
         for sample in samples:
@@ -40,7 +45,9 @@ def deployed_catalog(manifest):
     if not known or known != keys:
         raise RunInputError("Deployed sample keys do not match the dataset manifest")
     default = manifest["default_scope"]
-    return dict(manifest, scopes=scopes, default_scope=default if default in scopes else next(iter(scopes)),
+    protocol = dict(manifest["protocol"], allowed_metrics=metrics)
+    return dict(manifest, protocol=protocol, scopes=scopes,
+                default_scope=default if default in scopes else next(iter(scopes)),
                 deployed_only=True)
 
 
@@ -76,7 +83,7 @@ def build_inventory(settings, state):
                 raise RunInputError(f"Sample identity changed: {frozen['sample_key']}")
             if sample["sample_key"] not in entry["sample_keys"]:
                 stage_sample(settings.data_root, sample)
-                if sample["label"] and sample["label"].get("path"):
+                if dataset != "llvip" and sample["label"] and sample["label"].get("path"):
                     stage_asset(settings.data_root, sample, "label")
                 entry["sample_keys"].add(sample["sample_key"])
             if config.get("auxiliary_manifest_sha256"):

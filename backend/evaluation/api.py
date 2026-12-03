@@ -169,10 +169,10 @@ def preview_run(settings, store, data):
 
     capabilities = package["capabilities"]
     contexts = _compatible_contexts(capabilities, manifest)
-    selected = _chosen_metrics(manifest, data)
+    selected = _chosen_metrics(available, data)
     samples = select_samples(available, scope, condition, data.get("sample_ids"))
     task_ids = [key for key in selected if METRICS[key].family in TASK_FAMILIES]
-    task = next((family for family in manifest["protocol"]["allowed_metrics"]
+    task = next((family for family in available["protocol"]["allowed_metrics"]
                  if family in TASK_FAMILIES), None)
     mode, override = task_request(data, task)
     contexts = [item for item in contexts if "fused_image" in item["artifacts"]
