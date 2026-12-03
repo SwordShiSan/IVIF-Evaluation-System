@@ -4,6 +4,7 @@
 
 - [backend](backend/README.md) 包含数据登记、模型评测 API、worker 和测试说明。
 - [frontend](frontend/README.md) 包含工作台构建、历史目录设置与浏览器验收说明。
+- [校园网部署](backend/STAGE7-OPERATIONS.md) 包含 SSH 访问、服务管理与备份恢复说明。
 - [openspec](openspec/) 保存规范和实施记录。
 
 从仓库根目录生成样本清单。将数据根和输出目录替换为本机路径。
