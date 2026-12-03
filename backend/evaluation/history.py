@@ -93,6 +93,10 @@ class RunHistory:
 def run_item(source, record):
     snapshot = record["snapshot"]
     return {key: record[key] for key in ("id", "status", "created_at", "updated_at", "result")} | {
+        "attempt_count": record.get("attempt_count", 0),
+        "attempt_started_at": record.get("attempt_started_at"),
+        "lease_expires_at": record.get("lease_expires_at"),
+        "last_error": record.get("last_error"), "worker_id": record.get("worker_id"),
         "source": source, "dataset_id": snapshot["dataset_id"], "scope": snapshot["scope"],
         "condition": snapshot.get("condition"), "model_id": snapshot["model_id"],
         "model_name": snapshot["model"]["name"], "device": snapshot["device"],

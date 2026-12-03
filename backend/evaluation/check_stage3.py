@@ -77,7 +77,7 @@ def _verify_task(client, run_id, directory, config, case):
 def verify_run(client, settings, run_id):
     status = require(client.get(f"/api/runs/{run_id}"), 200)
     _expect(status["status"] == "SUCCEEDED", f"Run {run_id} ended with {status}")
-    directory = settings.state_root / "runs" / run_id
+    directory = settings.state_root / status["result"]["output_directory"]
     config = _document(directory, "config.json")
     case = CASES[config["dataset_id"]]
     _expect(config["scope"] == "val" and config["seed"] == 12345, "Unexpected scope or seed")

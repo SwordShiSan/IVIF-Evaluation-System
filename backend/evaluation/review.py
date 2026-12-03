@@ -57,13 +57,19 @@ class Review:
         self.snapshot = record["snapshot"]
         self.samples = {sample["sample_key"]: sample for sample in self.snapshot["samples"]}
         self.assets_root = settings.data_root
-        self.runs_root = history.roots[source] / "runs"
+        self.history_root = history.roots[source]
+        self.runs_root = self.history_root / "runs"
         self.index = None
 
     def directory(self):
         if self.record["status"] in ("QUEUED", "RUNNING"):
             raise ReviewError("not_published", "运行结果尚未发布", 409)
         try:
+            output_directory = (self.record.get("result") or {}).get("output_directory")
+            if output_directory:
+                if not output_directory.startswith("runs/") or ":" in output_directory or "\\" in output_directory:
+                    raise RunInputError("Invalid published output directory")
+                return checked_path(self.history_root, output_directory, directory=True)
             return checked_path(self.runs_root, self.info["id"], directory=True)
         except RunInputError as error:
             raise ReviewError("result_missing", "运行没有发布结果") from error

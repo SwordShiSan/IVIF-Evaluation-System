@@ -5,11 +5,18 @@ import csv
 import json
 import logging
 import math
+import os
 import shutil
+import subprocess
+import sys
 import time
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
+import re
 from tempfile import TemporaryDirectory
+from threading import Event, Thread
+from uuid import uuid4
 
 from .api import library_versions
 from .auxiliary_assets import stage_auxiliary_input
@@ -19,7 +26,7 @@ from .model_runner import DOWNSTREAM_ARTIFACTS, MODEL_INPUTS, RunnerError, infer
 from .run_inputs import (
     RunInputError, Settings, checked_path, directory_digest, file_digest, stage_asset, stage_sample, verify_package,
 )
-from .run_store import RunStore
+from .run_store import RunStore, runs
 from .task_metrics import (
     detection_matches, detection_summary, read_reference_yolo_targets, segmentation_confusion, segmentation_summary,
 )
@@ -345,7 +352,9 @@ def evaluate(settings, run):
     snapshot = run["snapshot"]
     root = settings.state_root / "runs"
     root.mkdir(parents=True, exist_ok=True)
-    destination = root / run["id"]
+    attempt_number = run.get("attempt_count", 1)
+    destination_name = f"{run['id']}.attempt-{attempt_number}"
+    destination = root / destination_name
     with TemporaryDirectory(prefix=f".{run['id']}-", dir=root) as temp:
         staging = Path(temp)
         attempt = staging / "publish"
@@ -400,6 +409,7 @@ def evaluate(settings, run):
     successful = sum(totals[status] for status in SUCCESS)
     status = "SUCCEEDED" if successful == totals.total() else "PARTIAL" if successful else "FAILED"
     return status, {
+        "output_directory": f"runs/{destination_name}", "attempt_count": attempt_number,
         "csv": csv_files,
         "metric_status_counts": dict(totals), "planned_samples": len(snapshot["samples"]),
         **({"task_summary": {
@@ -412,30 +422,191 @@ def evaluate(settings, run):
     }
 
 
+def _lease_options():
+    return (max(10, int(os.getenv("IVIF_WORKER_LEASE_SECONDS", "30"))),
+            max(1, int(os.getenv("IVIF_WORKER_MAX_ATTEMPTS", "2"))),
+            max(60, int(os.getenv("IVIF_WORKER_RUN_TIMEOUT_SECONDS", "7200"))))
+
+
+def _claim(settings, store):
+    lease, attempts, _ = _lease_options()
+    return store.claim(f"{os.getenv('HOSTNAME', 'worker')}:{os.getpid()}:{uuid4().hex[:8]}",
+                       lease_seconds=lease, max_attempts=attempts)
+
+
+def cleanup_stale_attempts(settings, store):
+    """Remove only per-run scratch directories whose database lease is no longer live."""
+    root = (settings.state_root / "runs").resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    with store.engine.connect() as connection:
+        records = {row["id"]: dict(row) for row in connection.execute(runs.select()).mappings()}
+    now_value = datetime.now(timezone.utc).isoformat()
+    removed = []
+    for path in root.iterdir():
+        if re.fullmatch(r"\.[a-f0-9]{32}-.+", path.name) is None or not path.is_dir() or path.is_symlink():
+            continue
+        run_id = path.name[1:33]
+        record = records.get(run_id)
+        lease = record.get("lease_expires_at") if record else None
+        live = record and record["status"] == "RUNNING" and lease and lease >= now_value
+        if live:
+            continue
+        if path.resolve().parent != root:
+            continue
+        shutil.rmtree(path, ignore_errors=True)
+        removed.append(path.name)
+
+    control = (settings.state_root / "worker-control").resolve()
+    if control.is_dir():
+        for path in control.iterdir():
+            if path.suffix not in {".json", ".result.json"} or path.is_symlink() or not path.is_file():
+                continue
+            run_id = path.name[:32]
+            record = records.get(run_id)
+            lease = record.get("lease_expires_at") if record else None
+            live = record and record["status"] == "RUNNING" and lease and lease >= now_value
+            if not live and path.resolve().parent == control:
+                path.unlink(missing_ok=True)
+    return removed
+
+
+def _finish_attempt(store, run, status, result):
+    if store.finish(run["id"], run["lease_token"], status, result):
+        return True
+    directory = result.get("output_directory")
+    if directory:
+        root = store.engine.url.database
+        # The worker owns only its uniquely named attempt output; a stale attempt is never referenced.
+        state_root = Path(root).parent
+        safe = state_root / directory
+        if safe.parent == state_root / "runs" and safe.name == f"{run['id']}.attempt-{run['attempt_count']}":
+            shutil.rmtree(safe, ignore_errors=True)
+    return False
+
+
 def work_once(settings, store):
-    run = store.claim()
+    """Synchronous worker entrypoint retained for deterministic unit tests."""
+    lease_seconds, max_attempts, _ = _lease_options()
+    run = _claim(settings, store)
     if run is None:
         return False
+    stopped = Event()
+
+    def heartbeat():
+        while not stopped.wait(max(1, lease_seconds // 3)):
+            if not store.renew(run["id"], run["lease_token"], lease_seconds=lease_seconds):
+                stopped.set()
+
+    keeper = Thread(target=heartbeat, daemon=True)
+    keeper.start()
     try:
         status, result = evaluate(settings, run)
     except Exception as error:
         logger.exception("Evaluation run %s failed", run["id"])
         status, result = "FAILED", {"error": str(error)}
-    store.finish(run["id"], status, result)
+    finally:
+        stopped.set()
+        keeper.join(timeout=lease_seconds)
+    _finish_attempt(store, run, status, result)
+    return True
+
+
+def _attempt_child(configuration_path):
+    configuration_path = Path(configuration_path)
+    configuration = json.loads(configuration_path.read_text(encoding="utf-8"))
+    settings = Settings.from_env()
+    status, result = evaluate(settings, configuration)
+    response = configuration_path.with_suffix(".result.json")
+    response.write_text(json.dumps({"status": status, "result": result}, ensure_ascii=False), encoding="utf-8")
+
+
+def supervised_work_once(settings, store):
+    """Run a lease-fenced attempt in a child process the supervisor can terminate."""
+    lease_seconds, max_attempts, timeout_seconds = _lease_options()
+    cleanup_stale_attempts(settings, store)
+    run = _claim(settings, store)
+    if run is None:
+        return False
+    control = settings.state_root / "worker-control"
+    control.mkdir(parents=True, exist_ok=True)
+    token = uuid4().hex
+    config_path = control / f"{run['id']}-{run['attempt_count']}-{token}.json"
+    result_path = config_path.with_suffix(".result.json")
+    config_path.write_text(json.dumps(run, ensure_ascii=False), encoding="utf-8")
+    process = None
+    error = None
+    started = time.monotonic()
+    next_heartbeat = started + max(1, lease_seconds // 3)
+    try:
+        process = subprocess.Popen([sys.executable, "-B", "-m", "evaluation.worker",
+                                    "--attempt-child", str(config_path)],
+                                   cwd=Path(__file__).resolve().parents[1],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                   text=True, encoding="utf-8", errors="replace")
+        while process.poll() is None:
+            now = time.monotonic()
+            if now - started > timeout_seconds:
+                error = f"Evaluation attempt timed out after {timeout_seconds} seconds"
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=10)
+                break
+            if now >= next_heartbeat:
+                if not store.renew(run["id"], run["lease_token"], lease_seconds=lease_seconds):
+                    error = "Worker lease was reclaimed by another attempt"
+                    process.terminate()
+                    try:
+                        process.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=10)
+                    break
+                next_heartbeat = now + max(1, lease_seconds // 3)
+            time.sleep(0.25)
+        stderr = process.stderr.read()[-4000:] if process.stderr else ""
+        if error is None:
+            if process.returncode:
+                error = f"Worker attempt exited with code {process.returncode}: {stderr.strip()}"
+            elif not result_path.is_file():
+                error = "Worker attempt exited without a result record"
+        if error is None:
+            response = json.loads(result_path.read_text(encoding="utf-8"))
+            _finish_attempt(store, run, response["status"], response["result"])
+        else:
+            store.release_for_retry(run["id"], run["lease_token"], error, max_attempts=max_attempts)
+            own = settings.state_root / "runs" / f"{run['id']}.attempt-{run['attempt_count']}"
+            shutil.rmtree(own, ignore_errors=True)
+            logger.error("Evaluation run %s attempt %d failed: %s", run["id"], run["attempt_count"], error)
+    except Exception as failure:
+        store.release_for_retry(run["id"], run["lease_token"], str(failure), max_attempts=max_attempts)
+        logger.exception("Evaluation run %s attempt %d failed", run["id"], run["attempt_count"])
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait(timeout=10)
+        config_path.unlink(missing_ok=True)
+        result_path.unlink(missing_ok=True)
     return True
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="Process at most one queued run")
+    parser.add_argument("--attempt-child", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.attempt_child:
+        _attempt_child(args.attempt_child)
+        return
     settings = Settings.from_env()
     store = RunStore(settings.state_root / "runs.sqlite3")
     if args.once:
-        work_once(settings, store)
+        supervised_work_once(settings, store)
         return
     while True:
-        if not work_once(settings, store):
+        if not supervised_work_once(settings, store):
             time.sleep(1)
 
 

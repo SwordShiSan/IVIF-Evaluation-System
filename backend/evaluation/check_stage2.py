@@ -8,6 +8,7 @@ import sys
 from uuid import uuid4
 
 from .api import create_app
+from .metrics import METRICS
 from .run_inputs import Settings, device_field
 
 
@@ -15,6 +16,9 @@ CASES = (
     {"dataset_id": "fmb", "scope": "val", "sample_ids": ["00043", "00044"], "metric_count": 18},
     {"dataset_id": "ddl-12", "scope": "test", "condition": "llsn",
      "sample_ids": ["010167", "010189"], "metric_count": 6},
+    {"dataset_id": "ddl-12", "scope": "test", "condition": "rhrn",
+     "sample_ids": ["010167", "010189"], "metric_count": 6},
+    {"dataset_id": "llvip", "scope": "val", "sample_ids": ["190001", "190002"], "metric_count": 18},
 )
 
 
@@ -47,6 +51,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", default="cpu", type=device_field)
     parser.add_argument("--adafusion-weight", required=True, help="Relative to IVIF_MODEL_ROOT")
+    parser.add_argument("--package", choices=("adafusion", "pixel_average"),
+                        help="Optionally run one registered adapter")
+    parser.add_argument("--dataset", choices=sorted({case["dataset_id"] for case in CASES}),
+                        help="Optionally run one dataset for focused recovery")
     args = parser.parse_args()
     settings = Settings.from_env()
     client = create_app(settings).test_client()
@@ -55,14 +63,24 @@ def main():
         ("AdaFusion", "adafusion", args.adafusion_weight),
         ("Pixel average", "pixel_average", None),
     )
+    if args.package:
+        packages = tuple(item for item in packages if item[1] == args.package)
     for name, package, weight in packages:
         model = require(client.post("/api/model-packages", json={
             "name": name, "package": package, "entry": "adapter.py", "weight": weight,
         }), 201)
-        for case in CASES:
+        cases = tuple(case for case in CASES if not args.dataset or case["dataset_id"] == args.dataset)
+        for case in cases:
             selection = {key: value for key, value in case.items() if key != "metric_count"}
+            selected_metrics = sorted(
+                metric for metric, spec in METRICS.items()
+                if spec.family == "iqa"
+            ) if case["dataset_id"] == "ddl-12" else sorted(
+                metric for metric, spec in METRICS.items() if spec.family in {"fusion", "iqa"}
+            )
             preview = require(client.post("/api/runs/preview", json={
-                "model_id": model["model_id"], "device": args.device, **selection,
+                "model_id": model["model_id"], "device": args.device,
+                "metrics": selected_metrics, **selection,
             }), 200)
             submission = require(client.post("/api/runs",
                 json={"preview_id": preview["preview_id"]}, headers={"Idempotency-Key": uuid4().hex},

@@ -14,8 +14,8 @@ from evaluation.metrics import MetricValue
 from evaluation.model_runner import RunnerError
 from evaluation.run_inputs import Settings
 from evaluation.run_plan import Provider, plan_artifacts
-from evaluation.run_store import RunStore
-from evaluation.worker import work_once
+from evaluation.run_store import RunStore, runs
+from evaluation.worker import cleanup_stale_attempts, work_once
 
 
 class PlanningTests(unittest.TestCase):
@@ -87,6 +87,10 @@ class RunTests(unittest.TestCase):
         return response.json["run_id"]
 
     def test_preview_submission_and_csv(self):
+        self.assertEqual(self.client.get("/api/health/live").json, {"status": "live"})
+        ready = self.client.get("/api/health/ready")
+        self.assertEqual(ready.status_code, 200, ready.json)
+        self.assertEqual(ready.json["status"], "ready")
         preview_id = self.preview().json["preview_id"]
         run_id = self.submit(preview_id).json["run_id"]
         self.assertEqual(self.submit(preview_id).json["run_id"], run_id)
@@ -111,7 +115,9 @@ class RunTests(unittest.TestCase):
         with response:
             rows = list(csv.DictReader(response.get_data(as_text=True).splitlines()))
         self.assertEqual((rows[0]["metric"], rows[0]["score"], rows[0]["device"]), ("en", "0.0", "cpu"))
-        config = self.settings.state_root / "runs" / run_id / "config.json"
+        self.assertEqual(status.json["attempt_count"], 1)
+        self.assertTrue(status.json["result"]["output_directory"].endswith(".attempt-1"))
+        config = self.settings.state_root / status.json["result"]["output_directory"] / "config.json"
         self.assertIsInstance(json.loads(config.read_text(encoding="utf-8"))["samples"][0]["seed"], int)
 
     def test_missing_fusion_remains_in_denominator(self):
@@ -148,3 +154,46 @@ class RunTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             claims = list(pool.map(lambda _: self.store.claim(), range(2)))
         self.assertEqual([item["id"] for item in claims if item], [run_id])
+
+    def expire(self, run_id):
+        with self.store.engine.begin() as connection:
+            connection.execute(runs.update().where(runs.c.id == run_id)
+                               .values(lease_expires_at="2000-01-01T00:00:00+00:00"))
+
+    def test_expired_lease_is_reclaimed_and_stale_owner_is_fenced(self):
+        run_id = self.queue()
+        first = self.store.claim("first", lease_seconds=30, max_attempts=2)
+        self.assertEqual(first["attempt_count"], 1)
+        self.expire(run_id)
+        second = self.store.claim("second", lease_seconds=30, max_attempts=2)
+        self.assertEqual(second["attempt_count"], 2)
+        self.assertNotEqual(first["lease_token"], second["lease_token"])
+        self.assertFalse(self.store.finish(run_id, first["lease_token"], "SUCCEEDED", {}))
+        self.assertTrue(self.store.finish(run_id, second["lease_token"], "SUCCEEDED", {"ok": True}))
+
+    def test_expired_run_becomes_failed_after_attempt_limit(self):
+        run_id = self.queue()
+        self.assertEqual(self.store.claim("first", lease_seconds=30, max_attempts=2)["attempt_count"], 1)
+        self.expire(run_id)
+        self.assertEqual(self.store.claim("second", lease_seconds=30, max_attempts=2)["attempt_count"], 2)
+        self.expire(run_id)
+        self.assertIsNone(self.store.claim("third", lease_seconds=30, max_attempts=2))
+        record = self.store.get(runs, run_id)
+        self.assertEqual(record["status"], "FAILED")
+        self.assertEqual(record["attempt_count"], 2)
+        self.assertIn("retry limit", record["last_error"])
+
+    def test_cleanup_removes_only_scratch_without_a_live_lease(self):
+        run_id = self.queue()
+        run_root = self.settings.state_root / "runs"
+        run_root.mkdir(parents=True)
+        stale = run_root / f".{'b' * 32}-old"
+        active = self.store.claim("active", lease_seconds=30, max_attempts=2)
+        stale.mkdir()
+        live = run_root / f".{run_id}-active"
+        live.mkdir()
+        removed = cleanup_stale_attempts(self.settings, self.store)
+        self.assertIn(stale.name, removed)
+        self.assertFalse(stale.exists())
+        self.assertTrue(live.is_dir())
+        self.assertEqual(active["lease_token"], self.store.get(runs, run_id)["lease_token"])

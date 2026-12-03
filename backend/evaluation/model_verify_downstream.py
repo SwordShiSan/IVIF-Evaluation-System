@@ -8,13 +8,17 @@ from tempfile import TemporaryDirectory
 
 from .model_runner import DOWNSTREAM_ARTIFACTS, INFERENCE_TIMEOUT, _bind, _docker_run, _weight_path
 from .run_inputs import Settings, checked_path, file_digest, stage_asset, verify_package
+from .run_store import RunStore, published_run_directory, runs
 
 
 REFERENCE = Path(__file__).resolve().parents[1] / "scripts/stage4_reference_container.py"
 
 
 def replay(settings, run_id):
-    published = checked_path(settings.state_root / "runs", run_id, directory=True)
+    record = RunStore(settings.state_root / "runs.sqlite3").get(runs, run_id)
+    if record is None:
+        raise ValueError(f"Unknown run: {run_id}")
+    published = published_run_directory(settings.state_root, record)
     config = json.loads((published / "config.json").read_bytes())
     artifacts = json.loads((published / "artifacts.json").read_bytes())
     downstream = config["downstream"]

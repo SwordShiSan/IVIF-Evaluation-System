@@ -2,6 +2,8 @@
 
 from collections.abc import Mapping
 import csv
+import hashlib
+from importlib.metadata import PackageNotFoundError, version
 from hashlib import file_digest, sha256
 from io import StringIO
 import json
@@ -10,6 +12,7 @@ from pathlib import Path, PurePosixPath
 import re
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory, TemporaryFile
 from uuid import uuid4
 
@@ -38,6 +41,16 @@ def sample_seed(global_seed: int, sample_key: str) -> int:
 
 
 def resolve_runtime_image(image: str) -> str:
+    if os.getenv("IVIF_RUNNER_MODE", "docker") == "trusted-local":
+        packages = ("torch", "torchvision", "pyiqa", "numpy", "Pillow", "ultralytics", "mmcv")
+        versions = {}
+        for package in packages:
+            try:
+                versions[package] = version(package)
+            except PackageNotFoundError:
+                continue
+        fingerprint = json.dumps({"python": os.sys.version.split()[0], "packages": versions}, sort_keys=True)
+        return "sha256:" + hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()
     try:
         result = subprocess.run(
             ["docker", "image", "inspect", "--format", "{{.Id}}", image],
@@ -83,6 +96,45 @@ def _bind(source: Path, target: str, *, writable: bool = False) -> str:
 
 def _docker_run(image, device, arguments, mounts, timeout):
     _check_device(device)
+    if os.getenv("IVIF_RUNNER_MODE", "docker") == "trusted-local":
+        # Explicit owner-operated mode for hosts without Docker. It runs only trusted
+        # registered packages; the default remains a network-disabled Docker sandbox.
+        paths = {}
+        for mount in mounts:
+            row = next(csv.reader([mount]))
+            values = dict(part.split("=", 1) for part in row if "=" in part)
+            if values.get("type") == "bind":
+                paths[values["target"]] = Path(values["source"])
+
+        def local_path(value):
+            if not isinstance(value, str) or not value.startswith("/ivif/"):
+                return value
+            target = max((name for name in paths if value == name or value.startswith(name + "/")),
+                         key=len, default=None)
+            return str(paths[target] / value[len(target):].lstrip("/")) if target else value
+
+        command = [sys.executable]
+        command.extend(local_path(argument) for argument in arguments)
+        environment = os.environ.copy()
+        environment.update({
+            "IVIF_BOOTSTRAP_MODEL_ROOT": local_path("/ivif/model"),
+            "IVIF_BOOTSTRAP_RESULT_ROOT": local_path("/ivif/result"),
+            "IVIF_BOOTSTRAP_REQUEST": local_path("/ivif/request.json"),
+        })
+        try:
+            with TemporaryFile() as errors:
+                result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=errors,
+                                        env=environment, timeout=timeout, check=False)
+                if result.returncode:
+                    errors.seek(max(0, errors.tell() - 2400))
+                    detail = errors.read().decode("utf-8", errors="replace").strip()
+                    raise RunnerError(f"Trusted local model process exited with code {result.returncode}: "
+                                      f"{detail[-2000:]}")
+        except subprocess.TimeoutExpired as error:
+            raise RunnerError(f"Trusted local model process timed out after {timeout} seconds.") from error
+        except OSError as error:
+            raise RunnerError(f"Trusted local model process could not start: {error}") from error
+        return
     name = f"ivif-model-{uuid4().hex}"
     command = [
         "docker", "run", "--rm", "--pull=never", "--name", name,
@@ -309,6 +361,9 @@ def infer_model(package: Path, entry: str, image: str, data_root: Path, weight: 
             **request, "samples": samples, "data_root": "/ivif/input", "output_dir": "/ivif/result",
             "weight_path": _weight_path(weight) if weight is not None else None,
         }
+        if os.getenv("IVIF_RUNNER_MODE", "docker") == "trusted-local":
+            command_request.update(data_root=str(data_root.resolve()), output_dir=str(scratch_output.resolve()),
+                                   weight_path=str(weight.resolve()) if weight is not None else None)
         invocation.write_text(json.dumps(command_request, ensure_ascii=False, allow_nan=False),
                               encoding="utf-8")
         mounts = _entry_mounts(package, entry, scratch_output)

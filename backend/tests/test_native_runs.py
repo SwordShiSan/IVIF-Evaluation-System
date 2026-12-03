@@ -156,7 +156,7 @@ class NativeRunTests(unittest.TestCase):
         self.assertEqual(calls, 1)
         self.assertEqual(status["status"], "PARTIAL")
         self.assertEqual(status["result"]["task_summary"]["detection"]["evaluated_count"], 0)
-        result = self.settings.state_root / "runs" / run_id / "task-results.json"
+        result = self.settings.state_root / status["result"]["output_directory"] / "task-results.json"
         task = json.loads(result.read_bytes())["detection"]
         sample, = task["samples"].values()
         self.assertIn("Input digest changed", sample["reason"])

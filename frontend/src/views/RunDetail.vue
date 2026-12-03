@@ -153,12 +153,14 @@ async function downloadReport() {
   <p v-else-if="!info" class="empty-state">正在读取运行…</p>
   <template v-if="info">
     <div class="stats-strip">
+      <div class="stat"><span>执行尝试</span><strong>{{ info.attempt_count || '—' }}</strong><small v-if="info.lease_expires_at">租约至 {{ date(info.lease_expires_at) }}</small></div>
       <div class="stat"><span>计划样本</span><strong>{{ info.planned_count }}</strong></div>
       <div class="stat"><span>成功评测项</span><strong>{{ info.result ? completedCount : '—' }}</strong></div>
       <div class="stat"><span>推理设备</span><strong>{{ info.device }}</strong></div>
       <div class="stat"><span>任务路径</span><strong>{{ taskName(info.task_protocol) }}</strong><small v-if="info.task_protocol">{{ weightName(info.task_protocol) }}</small></div>
     </div>
-    <div v-if="running" class="card working" role="status"><Activity :size="22"/><div><h2>{{ statusName[info.status] }}</h2><p>工作台会自动刷新。提交于 {{ date(info.created_at) }}。</p></div></div>
+    <p v-if="info.last_error" class="notice error" role="status">最近一次执行恢复信息：{{ info.last_error }}</p>
+    <div v-if="running" class="card working" role="status"><Activity :size="22"/><div><h2>{{ statusName[info.status] }}</h2><p>工作台会自动刷新。提交于 {{ date(info.created_at) }}。<span v-if="info.worker_id"> 执行进程 {{ info.worker_id }}。</span></p></div></div>
     <p v-else-if="!summary && info.result?.error" class="notice error" role="alert">{{ info.result.error }}</p>
   </template>
 

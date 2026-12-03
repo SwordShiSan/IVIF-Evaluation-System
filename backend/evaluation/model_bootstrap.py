@@ -4,6 +4,7 @@ from argparse import ArgumentParser
 from hashlib import file_digest
 from importlib.util import module_from_spec, spec_from_file_location
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -13,10 +14,11 @@ def main():
     parser.add_argument("operation", choices=("describe", "infer"))
     parser.add_argument("entry")
     arguments = parser.parse_args()
-    package = Path("/ivif/model")
-    destination = Path("/ivif/result")
+    package = Path(os.getenv("IVIF_BOOTSTRAP_MODEL_ROOT", "/ivif/model"))
+    destination = Path(os.getenv("IVIF_BOOTSTRAP_RESULT_ROOT", "/ivif/result"))
     if arguments.operation == "infer":
-        request = json.loads(Path("/ivif/request.json").read_text(encoding="utf-8"))
+        request = json.loads(Path(os.getenv("IVIF_BOOTSTRAP_REQUEST", "/ivif/request.json"))
+                             .read_text(encoding="utf-8"))
         expected_digest = request.get("weight_sha256")
         if request["weight_path"] is not None:
             if not expected_digest:

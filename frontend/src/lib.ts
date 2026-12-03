@@ -71,6 +71,11 @@ export interface Run {
   status: Status
   created_at: string
   updated_at: string
+  attempt_count: number
+  attempt_started_at?: string | null
+  lease_expires_at?: string | null
+  last_error?: string | null
+  worker_id?: string | null
   dataset_id: string
   scope: string
   condition: string | null
@@ -79,7 +84,8 @@ export interface Run {
   device: string
   planned_count: number
   task_protocol: Protocol | null
-  result: { csv?: string[]; metric_status_counts?: Record<string, number>; error?: string } | null
+  result: { csv?: string[]; metric_status_counts?: Record<string, number>; error?: string;
+    output_directory?: string } | null
 }
 
 export interface MetricRow {

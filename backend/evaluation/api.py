@@ -264,6 +264,22 @@ def create_app(settings=None):
     def metrics():
         return jsonify(metrics=metrics_metadata(METRICS))
 
+    @app.get("/api/health/live")
+    def live():
+        return jsonify(status="live")
+
+    @app.get("/api/health/ready")
+    def ready():
+        checks = {
+            "data_root": settings.data_root.is_dir(),
+            "catalog_root": settings.catalog_root.is_dir(),
+            "model_root": settings.model_root.is_dir(),
+            "state_root": settings.state_root.is_dir(),
+        }
+        return jsonify(status="ready" if all(checks.values()) else "not_ready", checks=checks), (
+            200 if all(checks.values()) else 503
+        )
+
     @app.post("/api/model-packages")
     def register():
         package = register_package(settings, _body())

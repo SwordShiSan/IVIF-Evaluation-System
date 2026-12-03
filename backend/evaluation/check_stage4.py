@@ -22,8 +22,8 @@ CASES = {
 }
 
 
-def verify(settings, run_id, expected_weight_source, metrics):
-    directory = settings.state_root / "runs" / run_id
+def verify(settings, status, expected_weight_source, metrics):
+    directory = settings.state_root / status["result"]["output_directory"]
     config = json.loads((directory / "config.json").read_bytes())
     protocol = config["task_protocol"]
     family = CASES[config["dataset_id"]][1]
@@ -97,7 +97,7 @@ def main():
         status = require(client.get(f"/api/runs/{run_id}"), 200)
         if status["status"] != "SUCCEEDED":
             raise RuntimeError(f"Run {run_id}: {status}")
-        config, task = verify(settings, run_id, args.source, metrics)
+        config, task = verify(settings, status, args.source, metrics)
         print(json.dumps({"run_id": run_id, "device": config["device"], "status": status["status"],
                           "scores": {metric: task[metric] for metric in task_metrics},
                           "weight_sha256": config["task_protocol"]["weight_sha256"],

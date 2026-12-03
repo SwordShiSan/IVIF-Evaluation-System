@@ -1,5 +1,6 @@
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -110,6 +111,31 @@ class ModelRunnerTests(unittest.TestCase):
                          f"        {DEVICE_AWARE}\r\n".encode())
         self.assertTrue((destination / "adapter.py").exists())
         self.assertEqual(set(path.name for path in destination.iterdir()), {"model", "adapter.py"})
+
+    def test_explicit_trusted_local_runner_uses_the_same_adapter_contract(self):
+        from evaluation.model_runner import resolve_runtime_image
+
+        (self.package / "adapter.py").write_text(
+            "from pathlib import Path\n"
+            "from PIL import Image\n"
+            "def describe(): return {'inputs':['infrared','visible'],'artifacts':['fused_image']}\n"
+            "def infer(request):\n"
+            " rows=[]\n"
+            " for sample in request['samples']:\n"
+            "  image=Image.open(Path(request['data_root'])/sample['visible']['path']).convert('RGB')\n"
+            "  image.save(Path(request['output_dir'])/(sample['sample_key']+'.png'))\n"
+            "  rows.append({'sample_key':sample['sample_key'],'artifacts':{'fused_image':sample['sample_key']+'.png'}})\n"
+            " return {'samples':rows}\n", encoding="utf-8")
+        output = self.directory / "direct-output"
+        with patch.dict(os.environ, {"IVIF_RUNNER_MODE": "trusted-local"}):
+            image = resolve_runtime_image("ignored")
+            description = describe_model(self.package, "adapter.py", image)
+            self.assertEqual(description["artifacts"], ["fused_image"])
+            result = infer_model(self.package, "adapter.py", image, self.sources, None, output,
+                                 self.request("one"))
+        sample, = result["samples"]
+        with Image.open(output / sample["artifacts"]["fused_image"]) as fused:
+            self.assertEqual(fused.getpixel((0, 0)), (0, 128, 255))
 
     def request(self, *keys):
         return {"seed": 11, "device": "cpu", "artifacts": ["fused_image"], "samples": [

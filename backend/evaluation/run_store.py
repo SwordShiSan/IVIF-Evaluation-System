@@ -1,8 +1,9 @@
 """SQLite-backed model versions, frozen previews and asynchronous runs."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
-from sqlalchemy import JSON, Column, MetaData, String, Table, create_engine, select
+from sqlalchemy import JSON, Column, Integer, MetaData, String, Table, create_engine, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import URL
 from sqlalchemy.pool import NullPool
@@ -23,6 +24,12 @@ runs = Table(
     Column("created_at", String, nullable=False),
     Column("updated_at", String, nullable=False),
     Column("result", JSON),
+    Column("attempt_count", Integer, nullable=False, default=0),
+    Column("worker_id", String),
+    Column("lease_token", String),
+    Column("lease_expires_at", String),
+    Column("attempt_started_at", String),
+    Column("last_error", String),
 )
 
 
@@ -42,6 +49,15 @@ class RunStore:
             # Serialize schema initialization when API and worker start together.
             connection.exec_driver_sql("BEGIN IMMEDIATE")
             schema.create_all(connection)
+            # Existing phase 2–5 databases are upgraded in place without rewriting history.
+            existing = {row["name"] for row in connection.exec_driver_sql("PRAGMA table_info(runs)").mappings()}
+            for name, declaration in (
+                ("attempt_count", "INTEGER NOT NULL DEFAULT 0"), ("worker_id", "VARCHAR"),
+                ("lease_token", "VARCHAR"), ("lease_expires_at", "VARCHAR"),
+                ("attempt_started_at", "VARCHAR"), ("last_error", "VARCHAR"),
+            ):
+                if name not in existing:
+                    connection.exec_driver_sql(f"ALTER TABLE runs ADD COLUMN {name} {declaration}")
 
     def put(self, table, key, **values):
         with self.engine.begin() as connection:
@@ -70,18 +86,70 @@ class RunStore:
                 select(runs).where(runs.c.request_key == request_key)
             ).mappings().one())
 
-    def claim(self):
-        first_queued = (select(runs.c.id).where(runs.c.status == "QUEUED")
-                        .order_by(runs.c.created_at, runs.c.id).limit(1).scalar_subquery())
+    def claim(self, worker_id="worker", *, lease_seconds=30, max_attempts=2):
+        timestamp = datetime.now(timezone.utc)
+        current = timestamp.isoformat()
+        expires = (timestamp + timedelta(seconds=lease_seconds)).isoformat()
+        token = uuid4().hex
         with self.engine.begin() as connection:
+            # Runs that have exhausted their attempts become terminal instead of remaining stuck.
+            connection.execute(runs.update().where(
+                runs.c.status == "RUNNING", runs.c.lease_expires_at < current,
+                runs.c.attempt_count >= max_attempts,
+            ).values(status="FAILED", last_error="Worker lease expired after the retry limit",
+                     worker_id=None, lease_token=None, lease_expires_at=None, updated_at=current))
+            eligible = ((runs.c.status == "QUEUED") | (
+                (runs.c.status == "RUNNING") & (runs.c.lease_expires_at < current)
+                & (runs.c.attempt_count < max_attempts)))
+            first = select(runs.c.id).where(eligible).order_by(runs.c.created_at, runs.c.id).limit(1).scalar_subquery()
             row = connection.execute(
-                runs.update().where(runs.c.id == first_queued, runs.c.status == "QUEUED")
-                .values(status="RUNNING", updated_at=now()).returning(runs)
+                runs.update().where(runs.c.id == first, eligible)
+                .values(status="RUNNING", worker_id=worker_id, lease_token=token,
+                        lease_expires_at=expires, attempt_started_at=current,
+                        attempt_count=runs.c.attempt_count + 1, updated_at=current).returning(runs)
             ).mappings().first()
             return dict(row) if row else None
 
-    def finish(self, run_id, status, result):
+    def renew(self, run_id, lease_token, *, lease_seconds=30):
+        timestamp = datetime.now(timezone.utc)
         with self.engine.begin() as connection:
-            connection.execute(runs.update().where(
-                runs.c.id == run_id, runs.c.status == "RUNNING",
-            ).values(status=status, result=result, updated_at=now()))
+            result = connection.execute(runs.update().where(
+                runs.c.id == run_id, runs.c.status == "RUNNING", runs.c.lease_token == lease_token,
+            ).values(lease_expires_at=(timestamp + timedelta(seconds=lease_seconds)).isoformat(),
+                     updated_at=timestamp.isoformat()))
+            return result.rowcount == 1
+
+    def release_for_retry(self, run_id, lease_token, error, *, max_attempts=2):
+        timestamp = now()
+        with self.engine.begin() as connection:
+            row = connection.execute(select(runs).where(
+                runs.c.id == run_id, runs.c.status == "RUNNING", runs.c.lease_token == lease_token,
+            )).mappings().first()
+            if row is None:
+                return False
+            terminal = row["attempt_count"] >= max_attempts
+            connection.execute(runs.update().where(runs.c.id == run_id, runs.c.lease_token == lease_token).values(
+                status="FAILED" if terminal else "QUEUED", last_error=str(error)[:2000],
+                worker_id=None, lease_token=None, lease_expires_at=None, updated_at=timestamp,
+                **({"result": {"error": str(error)[:2000], "attempt_count": row["attempt_count"]}}
+                   if terminal else {}),
+            ))
+            return True
+
+    def finish(self, run_id, lease_token, status, result):
+        with self.engine.begin() as connection:
+            update = connection.execute(runs.update().where(
+                runs.c.id == run_id, runs.c.status == "RUNNING", runs.c.lease_token == lease_token,
+            ).values(status=status, result=result, worker_id=None, lease_token=None,
+                     lease_expires_at=None, last_error=result.get("error"), updated_at=now()))
+            return update.rowcount == 1
+
+
+def published_run_directory(state_root, record):
+    """Resolve an immutable output path while retaining the legacy layout."""
+    root = state_root.resolve()
+    relative = (record.get("result") or {}).get("output_directory") or f"runs/{record['id']}"
+    candidate = (root / relative).resolve()
+    if not candidate.is_relative_to(root / "runs") or not candidate.is_dir():
+        raise FileNotFoundError(f"Published output directory is missing for run {record['id']}")
+    return candidate

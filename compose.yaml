@@ -1,0 +1,130 @@
+services:
+  api:
+    profiles: [trusted-direct]
+    build:
+      context: backend
+      dockerfile: Dockerfile.runtime
+      target: app
+      args:
+        TORCH_CHANNEL: ${TORCH_CHANNEL:-cpu}
+    environment: &app-env
+      IVIF_DATA_ROOT: /ivif/data
+      IVIF_CATALOG_ROOT: /ivif/catalog
+      IVIF_MODEL_ROOT: /ivif/models
+      IVIF_STATE_ROOT: /ivif/state
+      IVIF_IQA_CACHE: /ivif/cache/torch
+      IVIF_AUX_ROOT: /ivif/auxiliary
+      IVIF_DOWNSTREAM_DEFAULTS: /ivif/defaults.json
+      IVIF_RUNNER_MODE: trusted-local
+      IVIF_CPU_IMAGE: ivif-evaluation-runtime:cpu
+      IVIF_CUDA_IMAGE: ivif-evaluation-runtime:cuda
+    volumes: &app-volumes
+      - type: bind
+        source: ${IVIF_DATA_ROOT:?Set IVIF_DATA_ROOT in .env}
+        target: /ivif/data
+        read_only: true
+      - type: bind
+        source: ${IVIF_CATALOG_ROOT:?Set IVIF_CATALOG_ROOT in .env}
+        target: /ivif/catalog
+        read_only: true
+      - type: bind
+        source: ${IVIF_MODEL_ROOT:?Set IVIF_MODEL_ROOT in .env}
+        target: /ivif/models
+        read_only: true
+      - type: bind
+        source: ${IVIF_STATE_ROOT:?Set IVIF_STATE_ROOT in .env}
+        target: /ivif/state
+      - type: bind
+        source: ${IVIF_IQA_CACHE:?Set IVIF_IQA_CACHE in .env}
+        target: /ivif/cache
+        read_only: true
+      - type: bind
+        source: ${IVIF_AUX_ROOT:-./empty-aux}
+        target: /ivif/auxiliary
+        read_only: true
+      - type: bind
+        source: ${IVIF_DOWNSTREAM_DEFAULTS:?Set IVIF_DOWNSTREAM_DEFAULTS in .env}
+        target: /ivif/defaults.json
+        read_only: true
+    ports:
+      - "127.0.0.1:${IVIF_API_PORT:-5000}:5000"
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+  worker:
+    profiles: [trusted-direct]
+    build:
+      context: backend
+      dockerfile: Dockerfile.runtime
+      target: app
+      args:
+        TORCH_CHANNEL: ${TORCH_CHANNEL:-cpu}
+    command: ["python", "-m", "evaluation.worker"]
+    environment:
+      <<: *app-env
+      IVIF_WORKER_LEASE_SECONDS: ${IVIF_WORKER_LEASE_SECONDS:-30}
+      IVIF_WORKER_MAX_ATTEMPTS: ${IVIF_WORKER_MAX_ATTEMPTS:-2}
+      IVIF_WORKER_RUN_TIMEOUT_SECONDS: ${IVIF_WORKER_RUN_TIMEOUT_SECONDS:-7200}
+    volumes: *app-volumes
+    network_mode: none
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=512m
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    pids_limit: 512
+    healthcheck:
+      disable: true
+
+  web:
+    profiles: [trusted-direct]
+    build: frontend
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${IVIF_WEB_PORT:-8080}:8080"
+    restart: unless-stopped
+    cap_drop: [ALL]
+    cap_add: [CHOWN, SETGID, SETUID]
+    security_opt: [no-new-privileges:true]
+
+  runtime-cpu:
+    profiles: [runtime]
+    build:
+      context: backend
+      dockerfile: Dockerfile.runtime
+      target: iqa
+      args:
+        TORCH_CHANNEL: cpu
+    image: ivif-evaluation-runtime:cpu
+    command: ["python", "-c", "import torch, pyiqa; print(torch.__version__)"]
+
+  runtime-cuda:
+    profiles: [cuda]
+    build:
+      context: backend
+      dockerfile: Dockerfile.runtime
+      target: iqa
+      args:
+        TORCH_CHANNEL: cu126
+    image: ivif-evaluation-runtime:cuda
+    command: ["python", "-c", "import torch; assert torch.cuda.is_available(); print(torch.cuda.get_device_name(0))"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${IVIF_DOCKER_SUBNET:-10.241.0.0/24}
