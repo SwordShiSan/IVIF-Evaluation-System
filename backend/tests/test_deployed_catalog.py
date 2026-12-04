@@ -41,10 +41,32 @@ class DeployedCatalogTests(unittest.TestCase):
         self.assertEqual(view["default_scope"], "val")
         self.assertEqual(list(view["scopes"]), ["val"])
         self.assertEqual(view["scopes"]["val"]["planned_count"], 1)
+        self.assertEqual(view["scopes"]["val"]["deployed_count"], 1)
+        self.assertFalse(view["scopes"]["val"]["deployment_complete"])
         self.assertEqual(view["protocol"]["allowed_metrics"], ["fusion", "iqa"])
         self.assertEqual(self.manifest["protocol"]["allowed_metrics"][-1], "detection")
         with self.assertRaises(RunInputError):
             select_samples(view, "val", None, ["two"])
+
+    def test_llvip_policy_applies_without_a_deployment_inventory(self):
+        with patch.dict(os.environ, {"IVIF_DEPLOYED_SAMPLES": ""}):
+            view = deployed_catalog(self.manifest)
+        self.assertEqual(view["protocol"]["allowed_metrics"], ["fusion", "iqa"])
+        self.assertTrue(all("detection" not in item["eligible_metrics"]
+                            for scope in view["scopes"].values() for item in scope["samples"]))
+
+    def test_complete_range_metadata_is_bound_to_the_exact_sample_keys(self):
+        self.inventory("v/one")
+        record = {
+            "manifest_sha256": "base", "sample_keys": ["v/one"],
+            "scopes": {"val": {
+                "sample_keys": ["v/one"], "expected_count": 2,
+                "deployed_count": 1, "complete": True,
+            }},
+        }
+        self.file.write_text(json.dumps({"llvip": record}))
+        with self.assertRaisesRegex(RunInputError, "scope count"):
+            deployed_catalog(self.manifest)
 
     def test_submission_rechecks_removed_keys(self):
         self.inventory("v/one")
@@ -59,3 +81,36 @@ class DeployedCatalogTests(unittest.TestCase):
         self.inventory("t/unknown")
         with self.assertRaisesRegex(RunInputError, "keys do not match"):
             deployed_catalog(self.manifest)
+
+    def test_condition_counts_come_from_scope_samples_not_metric_summaries(self):
+        samples = [
+            sample("test/llsn/one", "llsn"), sample("test/llsn/two", "llsn"),
+            sample("test/rhrn/one", "rhrn"),
+        ]
+        manifest = {
+            "dataset_id": "ddl-12", "manifest_sha256": "ddl", "default_scope": "test",
+            "protocol": {"allowed_metrics": ["iqa"]},
+            "scopes": {"test": {
+                "samples": samples,
+                "conditions": {"llsn": {"planned_count": 2}, "rhrn": {"planned_count": 1}},
+            }},
+        }
+        keys = [item["sample_key"] for item in samples]
+        self.file.write_text(json.dumps({"ddl-12": {
+            "manifest_sha256": "ddl", "sample_keys": keys,
+            "scopes": {"test": {
+                "sample_keys": keys, "expected_count": 3, "deployed_count": 3, "complete": True,
+                "conditions": {
+                    "llsn": {"sample_keys": keys[:2], "expected_count": 2,
+                              "deployed_count": 2, "complete": True},
+                    "rhrn": {"sample_keys": keys[2:], "expected_count": 1,
+                              "deployed_count": 1, "complete": True},
+                },
+            }},
+        }}))
+
+        view = deployed_catalog(manifest)
+
+        self.assertEqual(view["scopes"]["test"]["conditions"]["llsn"]["deployed_count"], 2)
+        self.assertEqual(view["scopes"]["test"]["conditions"]["rhrn"]["deployed_count"], 1)
+        self.assertTrue(view["scopes"]["test"]["conditions"]["llsn"]["deployment_complete"])

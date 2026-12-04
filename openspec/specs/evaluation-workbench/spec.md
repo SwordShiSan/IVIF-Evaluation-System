@@ -68,3 +68,59 @@ When configured, the workbench SHALL limit available samples and submissions to 
 - GIVEN previewed samples have been removed from the staged inventory
 - WHEN a new run is submitted from that preview
 - THEN the submission SHALL be rejected
+
+### Requirement: Export a complete run package
+The workbench SHALL offer a ZIP package for a published run containing its frozen configuration, summary, all available CSV results, an offline HTML report, and a manifest of packaged files. Users MAY select up to six sample keys for raw source, fused, and task-prediction evidence. Each packaged asset SHALL be resolved from the run snapshot or verified published output and SHALL be checked against its recorded digest. The archive SHALL use safe relative paths and enforce a bounded uncompressed size.
+
+#### Scenario: Export all tables without sample images
+- **WHEN** a user requests a package without sample keys
+- **THEN** the archive SHALL contain the full available CSV results, frozen configuration, run summary, offline HTML report, and a digest manifest
+- **AND** the report SHALL render without remote asset references
+
+#### Scenario: Export selected image evidence
+- **WHEN** a user requests a package with up to six unique sample keys from the run
+- **THEN** the archive SHALL include their available original source, fused, and task-prediction assets
+- **AND** the evidence index SHALL map archive paths back to sample keys and modalities
+
+#### Scenario: Reject invalid evidence selection or oversized package
+- **WHEN** the request contains a duplicate, unknown, or more than six sample keys, or exceeds the package size limit
+- **THEN** the service SHALL reject it with a specific error without publishing a partial archive
+
+### Requirement: Provide sample-level metric and detection evidence in offline reports
+The offline report SHALL include metric status and score rows for each selected sample. Detection evidence SHALL include sample-level TP/FP/FN matching details at the frozen IoU threshold, alongside its image overlay and the dataset-level class metrics. The report SHALL safely render match indices and class IDs read from CSV text fields, including absent or out-of-range indices.
+
+#### Scenario: Inspect an exported detection sample
+- **WHEN** a selected detection sample is included in an offline report
+- **THEN** the report SHALL show its per-metric outcomes and matched, unmatched-prediction, and unmatched-target rows
+- **AND** the displayed match protocol SHALL identify the IoU threshold
+- **AND** string-form indices SHALL resolve to their corresponding prediction and target details
+
+#### Scenario: Render missing or invalid match indices
+- **WHEN** a detection match row contains a missing, empty, negative, or out-of-range index
+- **THEN** the report SHALL render the row with a fallback value without failing the report export
+
+### Requirement: Keep workbench navigation and result actions easy to find
+The workbench SHALL provide one clear primary route for each top-level destination and SHALL avoid repeating the same navigation action in the application shell. A published run SHALL expose the complete result ZIP action beside the run title, show how many selected sample evidences it will include, and disable export until results are published. Section titles SHALL distinguish content from actions without relying on repeated decorative icon tiles.
+
+#### Scenario: Navigate between workbench pages
+- **WHEN** a user views a workbench page
+- **THEN** each destination SHALL appear once in the primary navigation
+- **AND** the application shell SHALL not duplicate a second link to the same destination
+
+#### Scenario: Download a run package from the run heading
+- **WHEN** a published run is open
+- **THEN** the user SHALL be able to start a complete ZIP download beside the run title
+- **AND** the control SHALL identify the selected evidence count and remain disabled while the run is not published
+
+### Requirement: Long evaluation timeout configuration
+The workbench SHALL allow the operator to configure the maximum duration of one model inference request and one complete evaluation run through environment variables, while preserving existing defaults when variables are absent.
+
+#### Scenario: Full dataset evaluation exceeds default inference timeout
+- **WHEN** the operator sets `IVIF_MODEL_INFERENCE_TIMEOUT_SECONDS` to a valid positive integer for a full dataset run
+- **THEN** the model runner allows an inference request to run for the configured number of seconds
+- **AND** the worker continues to enforce its separately configured `IVIF_WORKER_RUN_TIMEOUT_SECONDS`
+
+#### Scenario: Invalid model timeout configuration
+- **WHEN** the operator sets `IVIF_MODEL_INFERENCE_TIMEOUT_SECONDS` to a non-integer value
+- **THEN** the application reports which configuration value is invalid
+- **AND** it does not silently replace the value with an unrelated default

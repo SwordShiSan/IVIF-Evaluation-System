@@ -8,7 +8,9 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from evaluation.model_runner import RunnerError, describe_model, infer_model, sample_seed, validate_description
+from evaluation.model_runner import (
+    RunnerError, configured_timeout, describe_model, infer_model, sample_seed, validate_description,
+)
 from evaluation.model_stage_adafusion import DEVICE_AWARE, MODEL_FILES, ORIGINAL, stage
 
 
@@ -42,6 +44,15 @@ class ModelRunnerTests(unittest.TestCase):
         with patch("evaluation.model_runner._docker_run", side_effect=container):
             with self.assertRaisesRegex(RunnerError, "supported inputs and artifacts"):
                 describe_model(self.package, "adapter.py", "runtime")
+
+    def test_timeout_configuration_supports_long_runs_and_rejects_invalid_values(self):
+        with patch.dict(os.environ, {"IVIF_MODEL_INFERENCE_TIMEOUT_SECONDS": "21600"}):
+            self.assertEqual(configured_timeout("IVIF_MODEL_INFERENCE_TIMEOUT_SECONDS", 1800), 21600)
+        with patch.dict(os.environ, {"IVIF_MODEL_INFERENCE_TIMEOUT_SECONDS": "0"}):
+            self.assertEqual(configured_timeout("IVIF_MODEL_INFERENCE_TIMEOUT_SECONDS", 1800), 1)
+        with patch.dict(os.environ, {"IVIF_MODEL_INFERENCE_TIMEOUT_SECONDS": "forever"}):
+            with self.assertRaisesRegex(RuntimeError, "must be an integer"):
+                configured_timeout("IVIF_MODEL_INFERENCE_TIMEOUT_SECONDS", 1800)
 
     def test_inference_accepts_valid_pixels_and_rejects_escaping_output(self):
         request = self.request("one", "two", "missing")

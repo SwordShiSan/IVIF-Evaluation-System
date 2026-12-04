@@ -1,5 +1,6 @@
 import csv
 import json
+import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -15,7 +16,7 @@ from evaluation.model_runner import RunnerError
 from evaluation.run_inputs import Settings
 from evaluation.run_plan import Provider, plan_artifacts
 from evaluation.run_store import RunStore, runs
-from evaluation.worker import cleanup_stale_attempts, work_once
+from evaluation.worker import _lease_options, cleanup_stale_attempts, work_once
 
 
 class PlanningTests(unittest.TestCase):
@@ -37,6 +38,14 @@ class PlanningTests(unittest.TestCase):
                     self.assertEqual(steps[0]["provider"], "model")
                     self.assertEqual(steps[0]["artifacts"], [item for item in required if item in native_outputs])
                     self.assertEqual(len(steps), 1 if set(required) <= set(native_outputs) else 2)
+
+
+class WorkerTimeoutTests(unittest.TestCase):
+    def test_run_timeout_retains_default_and_accepts_full_dataset_override(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(_lease_options()[2], 7200)
+        with patch.dict(os.environ, {"IVIF_WORKER_RUN_TIMEOUT_SECONDS": "28800"}, clear=True):
+            self.assertEqual(_lease_options()[2], 28800)
 
 
 class RunTests(unittest.TestCase):
@@ -85,6 +94,44 @@ class RunTests(unittest.TestCase):
         response = self.submit(preview.json["preview_id"])
         self.assertEqual(response.status_code, 202, response.json)
         return response.json["run_id"]
+
+    def test_explicit_all_and_selected_modes_freeze_the_requested_sample_keys(self):
+        for modality in ("inf", "vis"):
+            Image.new("RGB", (12, 12), (30, 40, 50)).save(
+                self.settings.data_root / "FMB" / "test" / modality / "002.png"
+            )
+        write_catalog(self.settings.data_root, self.settings.catalog_root,
+                      (DatasetSpec("fmb", "FMB", ("test",)),))
+        samples = self.client.get("/api/datasets/fmb/samples?scope=test").json["samples"]
+        keys = [sample["sample_key"] for sample in samples]
+        self.assertEqual(len(keys), 2)
+
+        selected = self.preview(selection_mode="selected", sample_keys=[keys[1]])
+        self.assertEqual(selected.status_code, 200, selected.json)
+        self.assertEqual(selected.json["planned_count"], 1)
+
+        full = self.preview(selection_mode="all", sample_keys=[keys[1]])
+        self.assertEqual(full.status_code, 200, full.json)
+        self.assertEqual(full.json["planned_count"], 2)
+        self.assertEqual(self.preview(selection_mode="selected", sample_keys=[]).status_code, 422)
+        self.assertEqual(self.preview(selection_mode="selected", sample_keys=["unknown"]).status_code, 422)
+        self.assertEqual(self.preview(selection_mode="invalid").status_code, 422)
+        self.assertEqual(self.preview(sample_ids=["001"]).json["planned_count"], 1)
+
+    def test_source_preview_resolves_sample_keys_and_verifies_asset_digest(self):
+        sample = self.client.get("/api/datasets/fmb/samples?scope=test").json["samples"][0]
+        url = f"/api/datasets/fmb/samples/{sample['sample_key']}/preview"
+        response = self.client.get(url, query_string={"scope": "test", "modality": "visible"})
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(response.mimetype, "image/jpeg")
+        self.assertEqual(self.client.get(url, query_string={"scope": "test", "modality": "labels"}).status_code, 422)
+        self.assertEqual(self.client.get("/api/datasets/fmb/samples/unknown/preview",
+                                         query_string={"scope": "test"}).status_code, 404)
+
+        image = self.settings.data_root / "FMB" / "test" / "vis" / "001.png"
+        image.write_bytes(b"changed input")
+        changed = self.client.get(url, query_string={"scope": "test", "modality": "visible"})
+        self.assertEqual(changed.status_code, 409)
 
     def test_preview_submission_and_csv(self):
         self.assertEqual(self.client.get("/api/health/live").json, {"status": "live"})

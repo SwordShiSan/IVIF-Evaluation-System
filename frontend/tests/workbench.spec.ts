@@ -19,7 +19,7 @@ test('registers, preflights, submits and verifies a real CPU cascade', async ({ 
   await page.getByRole('button', { name: '保存模型版本' }).click()
   await expect(page.getByText('已登记 像素平均 · 工作台验收', { exact: false })).toBeVisible({ timeout: 60_000 })
 
-  await page.getByLabel('样本选择', { exact: true }).selectOption({ label: '查看并选择样本' })
+  await page.getByLabel('样本选择', { exact: true }).selectOption('selected')
   const find = page.getByLabel('搜索样本编号')
   for (const sample of ['00048', '00736']) {
     await find.fill(sample)
@@ -66,7 +66,7 @@ test('registers, preflights, submits and verifies a real CPU cascade', async ({ 
   console.log('CPU browser run:', first.run_id)
 })
 
-test('explains the LLVIP default weight gap and allows a fusion-only preview', async ({ page }) => {
+test('LLVIP only offers fusion and IQA metrics', async ({ page }) => {
   await page.goto('/new')
   const models = await (await page.request.get('/api/model-packages')).json()
   const model = models.models.find((item: { name: string }) => item.name === '像素平均 · 工作台验收')
@@ -75,13 +75,12 @@ test('explains the LLVIP default weight gap and allows a fusion-only preview', a
   await page.getByLabel('测试范围').selectOption('test')
   await page.getByText('指标与随机种子', { exact: true }).click()
   await page.getByRole('checkbox', { name: '自动选择可评测指标' }).uncheck()
+  expect(await page.locator('.metric-options input').evaluateAll(inputs =>
+    inputs.some(input => (input as HTMLInputElement).value === 'map50'))).toBe(false)
   for (const checkbox of await page.locator('.metric-options input').all()) {
     const value = await checkbox.getAttribute('value')
-    if (value !== 'en' && value !== 'map50') await checkbox.uncheck()
+    if (value !== 'en') await checkbox.uncheck()
   }
-  await page.getByRole('button', { name: '运行预检' }).click()
-  await expect(page.getByText('mAP@0.50 · No default detection weight is registered for llvip')).toBeVisible()
-  await page.getByRole('checkbox', { name: 'mAP@0.50', exact: true }).uncheck()
   await page.getByRole('button', { name: '运行预检' }).click()
   await expect(page.getByTestId('preview-ready')).toContainText('1 项指标')
 })

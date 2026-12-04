@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Activity, ArrowUpRight, GitCompareArrows, Layers3, ListChecks, Plus, ScanLine } from 'lucide-vue-next'
+import { GitCompareArrows, Layers3, ListChecks, Plus } from 'lucide-vue-next'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
 
 const route = useRoute()
@@ -25,13 +25,8 @@ const nav = [
           {{ item.label }}
         </RouterLink>
       </nav>
-      <div class="sidebar-footer"><Activity :size="16" /> 本地评测环境</div>
     </aside>
     <div class="workspace">
-      <header class="topbar">
-        <span><ScanLine :size="17" /> 工作台 <span class="crumb">/</span> <strong>{{ route.meta.title }}</strong></span>
-        <RouterLink class="quiet-link" to="/runs">查看运行 <ArrowUpRight :size="15" /></RouterLink>
-      </header>
       <main id="main-content" class="content" tabindex="-1">
         <RouterView />
       </main>

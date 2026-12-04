@@ -27,6 +27,7 @@ const evidenceLoading = ref(false)
 const evidenceError = ref('')
 const reportKeys = ref<Record<string, string>>({})
 const reportBusy = ref(false)
+const packageBusy = ref(false)
 const reportError = ref('')
 const sampleSection = ref<HTMLElement | null>(null)
 const evidenceSection = ref<HTMLElement | null>(null)
@@ -36,7 +37,10 @@ const conditions = computed(() => [...new Set(summary.value?.rows.map(row => row
 const activeRows = computed(() => summary.value?.rows.filter(row => row.family === activeFamily.value
   && row.condition === condition.value) || [])
 const taskResult = computed(() => summary.value?.tasks[activeFamily.value])
+const confusionMaximum = computed(() => Math.max(0, ...(taskResult.value?.confusion_matrix?.flat() || [])))
 const reportCount = computed(() => Object.keys(reportKeys.value).length)
+const packageButtonText = computed(() => packageBusy.value ? '正在打包…'
+  : reportCount.value ? `完整结果 ZIP · ${reportCount.value} 张证据` : '完整结果 ZIP')
 const completedCount = computed(() => {
   const counts = info.value?.result?.metric_status_counts || {}
   return (counts.ok || 0) + (counts.positive_infinity || 0) + (counts.negative_infinity || 0)
@@ -51,6 +55,9 @@ const classColumns = computed(() => activeFamily.value === 'detection'
   : [['class_id', 'ID'], ['class_name', '类别'], ['target_count', '真值像素'], ['prediction_count', '预测像素'],
     ['intersection', '交集'], ['union', '并集'], ['iou', 'IoU'], ['in_mean', '参与均值']])
 const cell = (value: string | number | boolean | null | undefined) => typeof value === 'number' ? number(value) : typeof value === 'boolean' ? (value ? '是' : '否') : value ?? '—'
+const confusionCellStyle = (value: number) => ({
+  backgroundColor: `rgba(41, 97, 126, ${confusionMaximum.value ? 0.04 + 0.30 * value / confusionMaximum.value : 0.04})`,
+})
 
 watch([reference, loadRevision], async ([run], __, cleanup) => {
   const controller = new AbortController()
@@ -140,6 +147,24 @@ async function downloadReport() {
   } catch (cause) { reportError.value = errorText(cause) }
   finally { reportBusy.value = false }
 }
+async function downloadPackage() {
+  const run = reference.value
+  packageBusy.value = true
+  reportError.value = ''
+  try {
+    const response = await send(runApi(run, '/package'), post({ sample_keys: Object.keys(reportKeys.value) }))
+    const href = URL.createObjectURL(await response.blob())
+    const link = document.createElement('a')
+    link.href = href; link.download = run.id + '-results.zip'
+    link.click()
+    setTimeout(() => URL.revokeObjectURL(href), 1000)
+  } catch (cause) {
+    reportError.value = errorText(cause)
+    await nextTick()
+    document.querySelector('#report-export')?.scrollIntoView({ block: 'center' })
+  }
+  finally { packageBusy.value = false }
+}
 </script>
 
 <template>
@@ -147,7 +172,12 @@ async function downloadReport() {
   <div class="page-heading">
     <div><h1>{{ info?.model_name || '运行详情' }}</h1>
       <p v-if="info">{{ datasetsName[info.dataset_id] }} / {{ info.scope }}<span v-if="info.condition"> / {{ info.condition }}</span> · {{ sourceName(info.source) }} · {{ info.id }}</p></div>
-    <span v-if="info" class="pill hero-pill" :data-state="info.status" role="status">{{ statusName[info.status] }}</span>
+    <div v-if="info" class="heading-actions">
+      <span class="pill hero-pill" :data-state="info.status" role="status">{{ statusName[info.status] }}</span>
+      <button class="button solid" :disabled="!summary || running || packageBusy" @click="downloadPackage">
+        <Download :size="16"/> {{ packageButtonText }}
+      </button>
+    </div>
   </div>
   <div v-if="error" class="notice error toolbar" role="alert"><span class="grow">{{ error }}</span><button class="button outline" @click="loadRevision++">重试</button></div>
   <p v-else-if="!info" class="empty-state">正在读取运行…</p>
@@ -225,14 +255,15 @@ async function downloadReport() {
         </tr></tbody>
       </table></div>
       <details v-if="taskResult.confusion_matrix" class="table-padding"><summary>混淆矩阵（行是真值，列是预测）</summary>
-        <div class="table-scroll confusion"><table><thead><tr><th>ID</th><th v-for="(_, index) in taskResult.confusion_matrix" :key="index">{{ index }}</th></tr></thead>
-          <tbody><tr v-for="(row, index) in taskResult.confusion_matrix" :key="index"><th scope="row">{{ index }}</th><td v-for="(value, j) in row" :key="j" :class="{ diagonal: index === j }">{{ value }}</td></tr></tbody>
+        <p class="muted small">颜色越深表示像素数越多；悬停类别编号可查看类别名称。</p>
+        <div class="table-scroll confusion"><table><thead><tr><th>ID</th><th v-for="(_, index) in taskResult.confusion_matrix" :key="index" :title="summary.task_protocol?.classes[index]">{{ index }}</th></tr></thead>
+          <tbody><tr v-for="(row, index) in taskResult.confusion_matrix" :key="index"><th scope="row" :title="summary.task_protocol?.classes[index]">{{ index }}</th><td v-for="(value, j) in row" :key="j" :class="{ diagonal: index === j }" :style="confusionCellStyle(value)" :title="`${summary.task_protocol?.classes[index] || index} → ${summary.task_protocol?.classes[j] || j}: ${value}`">{{ value }}</td></tr></tbody>
         </table></div>
       </details>
     </section>
 
-    <section class="card spaced">
-      <div class="section-heading"><div class="section-icon"><FileText :size="18"/></div><div><h2>报告与导出</h2><p>在支撑样本表中选择要随 HTML 导出的证据。</p></div></div>
+    <section id="report-export" class="card spaced">
+      <div class="section-heading"><div class="section-icon"><FileText :size="18"/></div><div><h2>报告与导出</h2><p>最多选择 6 张样本证据；完整结果 ZIP 可从页首下载。</p></div></div>
       <div class="inline-tags" v-if="reportCount"><button class="tag remove-tag" v-for="(label, key) in reportKeys" :key="key" @click="toggleReport(key, label)">{{ label }} ×</button></div>
       <p v-if="reportError" class="notice error" role="alert">{{ reportError }}</p>
       <div class="toolbar exports">

@@ -10,13 +10,15 @@ const datasets = ref<Dataset[]>([])
 const registry = ref<Model[]>([])
 const metrics = ref<Metric[]>([])
 const recent = ref<RunPage['runs']>([])
+const devices = ref<{ device: string; name: string }[]>([{ device: 'cpu', name: 'CPU' }])
+const gpuIssue = ref('')
 const form = reactive({ model_id: '', dataset_id: '', scope: '', condition: '', device: 'cpu', task_mode: 'auto', downstream_model_id: '', seed: 0 })
 const selection = ref<Record<string, string>>({})
 const samplePage = ref<SampleRef[]>([])
 const sampleQuery = ref('')
 const sampleOffset = ref(0)
 const sampleTotal = ref(0)
-const showSamples = ref(false)
+const selectionMode = ref<'all' | 'selected'>('all')
 const sampleBusy = ref(false)
 const sampleError = ref('')
 const metricIds = ref<string[] | null>(null)
@@ -46,7 +48,8 @@ const payload = computed(() => ({
   condition: form.condition || undefined,
   device: form.device.trim(), task_mode: supportsTask.value ? form.task_mode : 'auto',
   downstream_model_id: form.task_mode !== 'native' ? form.downstream_model_id || undefined : undefined,
-  seed: form.seed, sample_ids: selectedCount.value ? Object.values(selection.value) : undefined,
+  seed: form.seed, selection_mode: selectionMode.value,
+  sample_keys: selectionMode.value === 'selected' ? Object.keys(selection.value) : undefined,
   metrics: metricIds.value ?? undefined,
 }))
 
@@ -63,6 +66,12 @@ async function initialize() {
     registry.value = models.models
     recent.value = runHistory.runs
     form.dataset_id = catalog.datasets[0]?.dataset_id || ''
+    void api<{ devices: { device: string; name: string }[]; gpu_issue: string | null }>('/api/devices')
+      .then(runtime => {
+      devices.value = runtime.devices
+      gpuIssue.value = runtime.gpu_issue || ''
+      })
+      .catch(() => { gpuIssue.value = '无法读取服务器设备清单；请先使用 CPU。' })
   } catch (cause) { error.value = errorText(cause) }
 }
 onMounted(initialize)
@@ -85,8 +94,11 @@ watch(payload, () => {
   available.value = []
 }, { flush: 'sync' })
 watch(sampleQuery, () => { sampleOffset.value = 0 }, { flush: 'sync' })
-watch(() => [showSamples.value, form.dataset_id, form.scope, form.condition, sampleQuery.value, sampleOffset.value], async (_, __, cleanup) => {
-  if (!showSamples.value || !form.scope || needsCondition.value) {
+watch(() => selectionMode.value, value => {
+  if (value === 'all') selection.value = {}
+}, { flush: 'sync' })
+watch(() => [selectionMode.value, form.dataset_id, form.scope, form.condition, sampleQuery.value, sampleOffset.value], async (_, __, cleanup) => {
+  if (selectionMode.value !== 'selected' || !form.scope || needsCondition.value) {
     samplePage.value = []
     sampleTotal.value = 0
     sampleBusy.value = false
@@ -111,6 +123,12 @@ watch(() => [showSamples.value, form.dataset_id, form.scope, form.condition, sam
 function toggleSample(sample: SampleRef) {
   if (selection.value[sample.sample_key]) delete selection.value[sample.sample_key]
   else selection.value[sample.sample_key] = sample.sample_id
+}
+
+function samplePreview(sample: SampleRef, modality: 'infrared' | 'visible') {
+  const path = '/api/datasets/' + encodeURIComponent(form.dataset_id) + '/samples/'
+    + encodeURIComponent(sample.sample_key) + '/preview'
+  return query(path, { scope: form.scope, modality })
 }
 
 async function register() {
@@ -216,25 +234,36 @@ async function submit() {
           <label v-if="scope?.conditions">退化条件<select v-model="form.condition" aria-label="退化条件"><option value="">全部条件</option>
             <option v-for="(_, condition) in scope.conditions" :key="condition" :value="condition">{{ condition }}</option>
           </select></label>
-          <label>样本选择<select v-model="showSamples" aria-label="样本选择"><option :value="false">范围内全部样本</option><option :value="true">查看并选择样本</option></select></label>
+          <label>样本范围<select v-model="selectionMode" aria-label="样本选择">
+            <option value="all">整个范围（{{ eligibleScope?.planned_count ?? 0 }} 张）</option>
+            <option value="selected">自选图像</option>
+          </select></label>
         </div>
         <div v-if="eligibleScope" class="inline-tags">
-          <span class="tag">计划 {{ eligibleScope.planned_count }}</span>
-          <span class="tag">配对 {{ eligibleScope.paired_count }}</span>
-          <span v-if="supportsTask" class="tag">已标注 {{ eligibleScope.annotated_count }}</span>
+          <span class="tag">{{ eligibleScope.paired_count }} 对红外/可见光</span>
+          <span v-if="supportsTask" class="tag">{{ eligibleScope.annotated_count }} 张有任务标签</span>
         </div>
-        <p v-if="chosen?.deployed_only" class="muted">服务器已部署样本：{{ eligibleScope?.planned_count ?? 0 }} 个</p>
-        <div v-if="showSamples" class="sample-picker">
+        <p v-if="chosen?.deployed_only && !eligibleScope?.deployment_complete" class="muted">服务器当前开放 {{ eligibleScope?.deployed_count ?? eligibleScope?.planned_count ?? 0 }} / 清单 {{ eligibleScope?.planned_count ?? 0 }} 张</p>
+        <p v-else-if="eligibleScope?.deployment_complete" class="muted">完整范围 · {{ eligibleScope.planned_count }} 张</p>
+        <p v-if="selectionMode === 'selected'" class="selection-count">已选 {{ selectedCount }} 张</p>
+        <div v-if="selectionMode === 'selected'" class="sample-picker">
           <p v-if="needsCondition" class="notice">选择具体退化条件后可选取单张样本。</p>
           <template v-else>
             <div class="toolbar"><label class="grow">搜索样本编号<input v-model="sampleQuery" placeholder="例如 00048"></label>
               <button v-if="selectedCount" type="button" class="button outline" @click="selection = {}">清除已选</button></div>
             <p v-if="sampleError" class="notice error">{{ sampleError }}</p><p v-else-if="sampleBusy" class="muted">正在载入样本…</p>
             <div v-else-if="samplePage.length" class="sample-options">
-              <label v-for="sample in samplePage" :key="sample.sample_key"><input type="checkbox" :checked="!!selection[sample.sample_key]" @change="toggleSample(sample)">{{ sample.sample_id }}</label>
+              <label v-for="sample in samplePage" :key="sample.sample_key" class="sample-option">
+                <input type="checkbox" :aria-label="'选择样本 ' + sample.sample_id" :checked="!!selection[sample.sample_key]" @change="toggleSample(sample)">
+                <span class="sample-thumbnails">
+                  <img :src="samplePreview(sample, 'infrared')" :alt="sample.sample_id + ' 红外'" loading="lazy">
+                  <img :src="samplePreview(sample, 'visible')" :alt="sample.sample_id + ' 可见光'" loading="lazy">
+                </span>
+                <span>{{ sample.sample_id }}<small v-if="sample.condition"> · {{ sample.condition }}</small></span>
+              </label>
             </div>
             <p v-else class="muted">没有匹配的样本。</p>
-            <div class="pagination small"><span>已选 {{ selectedCount }} 个 · 搜索结果 {{ sampleTotal }} 个</span>
+            <div class="pagination small"><span>已选 {{ selectedCount }} 张 · 当前范围 {{ sampleTotal }} 张</span>
               <button class="button outline" :disabled="sampleOffset === 0 || sampleBusy" @click="sampleOffset -= 20">上页</button>
               <button class="button outline" :disabled="sampleOffset + 20 >= sampleTotal || sampleBusy" @click="sampleOffset += 20">下页</button></div>
           </template>
@@ -244,13 +273,16 @@ async function submit() {
       <section class="card">
         <div class="section-heading"><div class="section-icon"><SlidersHorizontal :size="18" /></div><div><h2>评测配置</h2><p>设备和任务路径将在预检中确认。</p></div></div>
         <div class="fields">
-          <label>推理设备<input v-model="form.device" list="inference-devices" placeholder="cpu 或 cuda:N"><datalist id="inference-devices"><option value="cpu"/><option value="cuda:0"/></datalist></label>
+          <label>运行设备<select v-model="form.device" aria-label="运行设备">
+            <option v-for="item in devices" :key="item.device" :value="item.device">{{ item.name }} · {{ item.device }}</option>
+          </select></label>
           <label v-if="supportsTask">任务路径<select v-model="form.task_mode" aria-label="任务路径"><option value="auto">自动选择</option><option value="native">原生输出</option><option value="cascade">级联评测</option></select></label>
           <label v-if="supportsTask && form.task_mode === 'cascade'">下游权重<select v-model="form.downstream_model_id">
             <option value="">使用该数据集默认权重</option>
             <option v-for="item in downstream" :key="item.model_id" :value="item.model_id">{{ item.name }} · {{ item.weight_sha256?.slice(0, 8) }}</option>
           </select></label>
         </div>
+        <p v-if="gpuIssue" class="muted small">{{ gpuIssue }} CPU 评测仍可正常提交。</p>
         <details class="advanced"><summary><ChevronDown :size="16"/> 指标与随机种子</summary>
           <label class="seed">随机种子<input type="number" min="0" :max="Number.MAX_SAFE_INTEGER" v-model.number="form.seed"></label>
           <label class="check-line"><input type="checkbox" :checked="metricIds === null" @change="metricIds = metricIds === null ? eligible.map(item => item.id) : null"> 自动选择可评测指标</label>
@@ -290,7 +322,7 @@ async function submit() {
           <p v-for="(reason, metric) in preview?.skipped_metrics || issues" :key="metric">{{ metricName(metric) }} · {{ reason }}</p>
         </div>
         <button v-if="available.length" class="button outline full" @click="metricIds = available.slice()">使用可评测指标</button>
-        <button v-if="!preview" class="button solid full" :disabled="!!busy || !form.model_id || !form.scope || !form.device || !Number.isSafeInteger(form.seed) || form.seed < 0 || metricIds?.length === 0" @click="runPreview">
+        <button v-if="!preview" class="button solid full" :disabled="!!busy || !form.model_id || !form.scope || !form.device || !Number.isSafeInteger(form.seed) || form.seed < 0 || metricIds?.length === 0 || (selectionMode === 'selected' && selectedCount === 0)" @click="runPreview">
           <ScanLine :size="17" /> {{ busy === 'preview' ? '正在预检…' : '运行预检' }}
         </button>
         <button v-else class="button solid full" :disabled="!!busy" @click="submit">

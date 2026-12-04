@@ -12,7 +12,7 @@ from .history import RunHistory, run_item
 from .deployed_catalog import check_submission, deployed_catalog
 from .metrics import METRICS, TASK_FAMILIES, iqa_resource_paths, probe_metrics
 from .model_runner import (
-    DOWNSTREAM_ARTIFACTS, MODEL_INPUTS, RunnerError, describe_model, probe_device,
+    DOWNSTREAM_ARTIFACTS, MODEL_INPUTS, RunnerError, available_cuda_devices, describe_model, probe_device,
     resolve_runtime_image, sample_seed,
 )
 from .run_inputs import (
@@ -170,7 +170,20 @@ def preview_run(settings, store, data):
     capabilities = package["capabilities"]
     contexts = _compatible_contexts(capabilities, manifest)
     selected = _chosen_metrics(available, data)
-    samples = select_samples(available, scope, condition, data.get("sample_ids"))
+    selection_mode = data.get("selection_mode")
+    if selection_mode is None:
+        samples = select_samples(available, scope, condition, data.get("sample_ids"))
+    elif selection_mode == "all":
+        samples = select_samples(available, scope, condition)
+    elif selection_mode == "selected":
+        if data.get("sample_keys") is None and data.get("sample_ids") is None:
+            raise RunInputError("sample_keys are required when selection_mode is selected")
+        samples = select_samples(
+            available, scope, condition, data.get("sample_ids"),
+            sample_keys=data.get("sample_keys"),
+        )
+    else:
+        raise RunInputError("selection_mode must be all or selected")
     task_ids = [key for key in selected if METRICS[key].family in TASK_FAMILIES]
     task = next((family for family in available["protocol"]["allowed_metrics"]
                  if family in TASK_FAMILIES), None)
@@ -265,6 +278,17 @@ def create_app(settings=None):
     @app.get("/api/metrics")
     def metrics():
         return jsonify(metrics=metrics_metadata(METRICS))
+
+    @app.get("/api/devices")
+    def devices():
+        available = [{"device": "cpu", "name": "CPU"}]
+        issue = None
+        try:
+            image = resolve_runtime_image(settings.cuda_image)
+            available.extend(available_cuda_devices(image))
+        except RunnerError as error:
+            issue = str(error)
+        return jsonify(devices=available, gpu_issue=issue)
 
     @app.get("/api/health/live")
     def live():

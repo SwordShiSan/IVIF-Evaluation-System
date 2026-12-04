@@ -9,6 +9,8 @@ export interface Metric {
 
 export interface Scope {
   planned_count: number
+  deployed_count?: number
+  deployment_complete?: boolean
   paired_count: number
   annotated_count: number
   eligible_counts: Record<string, number>

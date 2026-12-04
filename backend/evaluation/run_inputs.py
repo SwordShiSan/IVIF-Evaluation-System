@@ -147,13 +147,24 @@ def load_manifest(settings, dataset):
     return manifest
 
 
-def select_samples(manifest, scope, condition, sample_ids):
+def select_samples(manifest, scope, condition, sample_ids=None, *, sample_keys=None):
     if scope not in manifest["scopes"]:
         raise RunInputError(f"Unknown scope: {scope}")
     samples = manifest["scopes"][scope]["samples"]
     if condition is not None:
         samples = [sample for sample in samples if sample["condition"] == condition]
-    if sample_ids is not None:
+    if sample_ids is not None and sample_keys is not None:
+        raise RunInputError("Provide sample_ids or sample_keys, not both")
+    if sample_keys is not None:
+        if (not isinstance(sample_keys, list) or not sample_keys
+                or not all(isinstance(item, str) for item in sample_keys)
+                or len(set(sample_keys)) != len(sample_keys)):
+            raise RunInputError("sample_keys must contain distinct sample keys")
+        requested = set(sample_keys)
+        samples = [sample for sample in samples if sample["sample_key"] in requested]
+        if len(samples) != len(requested):
+            raise RunInputError("Selection contains unknown sample keys for the selected scope or condition")
+    elif sample_ids is not None:
         if (not isinstance(sample_ids, list) or not sample_ids
                 or not all(isinstance(item, str) for item in sample_ids)
                 or len(set(sample_ids)) != len(sample_ids)):

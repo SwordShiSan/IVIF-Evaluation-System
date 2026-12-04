@@ -10,10 +10,38 @@ import sqlite3
 
 from .auxiliary_assets import attach_auxiliary_inputs, load_auxiliary_manifest, stage_auxiliary_input
 from .datasets import _summarize
+from .dataset_specs import DATASETS
 from .run_inputs import RunInputError, Settings, checked_path, load_manifest, select_samples, stage_asset, stage_sample
 
 
+TASK_POLICIES = {"llvip": ("fusion", "iqa")}
+
+
+def _apply_task_policy(manifest):
+    allowed = TASK_POLICIES.get(manifest["dataset_id"], tuple(manifest["protocol"]["allowed_metrics"]))
+    metrics = [metric for metric in manifest["protocol"]["allowed_metrics"] if metric in allowed]
+    if metrics == manifest["protocol"]["allowed_metrics"]:
+        return manifest
+
+    scopes = {}
+    for scope, data in manifest["scopes"].items():
+        samples = [dict(sample, eligible_metrics=[metric for metric in sample["eligible_metrics"]
+                                                  if metric in metrics])
+                   for sample in data["samples"]]
+        summary = _summarize(samples, metrics)
+        groups = defaultdict(list)
+        for sample in samples:
+            if sample["condition"] is not None:
+                groups[sample["condition"]].append(sample)
+        if groups:
+            summary["conditions"] = {condition: _summarize(group, metrics)
+                                     for condition, group in groups.items()}
+        scopes[scope] = dict(summary, samples=samples)
+    return dict(manifest, protocol=dict(manifest["protocol"], allowed_metrics=metrics), scopes=scopes)
+
+
 def deployed_catalog(manifest):
+    manifest = _apply_task_policy(manifest)
     path = os.getenv("IVIF_DEPLOYED_SAMPLES")
     if not path:
         return manifest
@@ -21,25 +49,56 @@ def deployed_catalog(manifest):
     record = inventory.get(manifest["dataset_id"])
     if not record or record["manifest_sha256"] != manifest["manifest_sha256"]:
         raise RunInputError("No deployed inventory matches the dataset manifest")
-    keys = set(record["sample_keys"])
+    keys = set(record.get("sample_keys", []))
+    if not keys or len(keys) != len(record.get("sample_keys", [])):
+        raise RunInputError("Deployed sample keys are missing or duplicated")
+    scope_inventory = record.get("scopes", {})
     scopes = {}
     metrics = manifest["protocol"]["allowed_metrics"]
-    if manifest["dataset_id"] == "llvip":
-        metrics = [metric for metric in metrics if metric != "detection"]
     for scope, data in manifest["scopes"].items():
         samples = [sample for sample in data["samples"] if sample["sample_key"] in keys]
         if not samples:
             continue
-        if manifest["dataset_id"] == "llvip":
-            samples = [dict(sample, eligible_metrics=[metric for metric in sample["eligible_metrics"]
-                                                      if metric in metrics]) for sample in samples]
+        declaration = scope_inventory.get(scope)
+        if declaration is not None:
+            declared_keys = set(declaration.get("sample_keys", []))
+            if declared_keys != {sample["sample_key"] for sample in samples}:
+                raise RunInputError(f"Deployed scope keys do not match the dataset manifest: {scope}")
+            expected_count = len(data["samples"])
+            scope_complete = len(samples) == expected_count
+            if (declaration.get("deployed_count") != len(samples)
+                    or declaration.get("expected_count") != expected_count
+                    or declaration.get("complete") is not scope_complete):
+                raise RunInputError(f"Deployed scope count is invalid: {scope}")
         summary = _summarize(samples, metrics)
+        summary["deployed_count"] = len(samples)
+        summary["deployment_complete"] = bool(declaration and len(samples) == len(data["samples"]))
         groups = defaultdict(list)
         for sample in samples:
             if sample["condition"] is not None:
                 groups[sample["condition"]].append(sample)
         if groups:
-            summary["conditions"] = {condition: _summarize(group, metrics) for condition, group in groups.items()}
+            summary["conditions"] = {}
+            condition_inventory = (declaration or {}).get("conditions")
+            if declaration is not None and set(condition_inventory or {}) != set(data["conditions"]):
+                raise RunInputError(f"Deployed condition keys do not match the dataset manifest: {scope}")
+            for condition, group in groups.items():
+                condition_summary = _summarize(group, metrics)
+                condition_declaration = (condition_inventory or {}).get(condition)
+                # Catalog condition entries are metric summaries, not sample rows.
+                # Derive the expected denominator from the canonical scope samples.
+                expected_count = sum(sample["condition"] == condition for sample in data["samples"])
+                condition_complete = len(group) == expected_count
+                if condition_declaration is not None:
+                    condition_keys = {sample["sample_key"] for sample in group}
+                    if (set(condition_declaration.get("sample_keys", [])) != condition_keys
+                            or condition_declaration.get("deployed_count") != len(group)
+                            or condition_declaration.get("expected_count") != expected_count
+                            or condition_declaration.get("complete") is not condition_complete):
+                        raise RunInputError(f"Deployed condition is invalid: {scope}/{condition}")
+                condition_summary["deployed_count"] = len(group)
+                condition_summary["deployment_complete"] = bool(condition_declaration and condition_complete)
+                summary["conditions"][condition] = condition_summary
         scopes[scope] = dict(summary, samples=samples)
     known = {sample["sample_key"] for data in scopes.values() for sample in data["samples"]}
     if not known or known != keys:
@@ -49,6 +108,81 @@ def deployed_catalog(manifest):
     return dict(manifest, protocol=protocol, scopes=scopes,
                 default_scope=default if default in scopes else next(iter(scopes)),
                 deployed_only=True)
+
+
+def build_full_inventory(settings):
+    """Verify every manifest sample and declared native-task input before publication."""
+    inventory = {"schema_version": 2}
+    auxiliary = {}
+    for spec in DATASETS:
+        manifest = load_manifest(settings, spec.dataset_id)
+        entry = {
+            "manifest_sha256": manifest["manifest_sha256"],
+            "sample_keys": [],
+            "scopes": {},
+            "asset_kinds": ["infrared", "visible"],
+        }
+        if manifest["protocol"]["label_format"]:
+            entry["asset_kinds"].append("label")
+        if spec.dataset_id in ("m3fd", "fmb"):
+            if settings.auxiliary_root is None:
+                raise RunInputError(f"IVIF_AUX_ROOT is required for native {spec.dataset_id} evaluation")
+            auxiliary[spec.dataset_id] = load_auxiliary_manifest(settings.auxiliary_root, manifest)
+            entry["asset_kinds"].extend(("vis_sam", "inf_sam"))
+
+        for scope, contents in manifest["scopes"].items():
+            scope_keys = []
+            condition_keys = defaultdict(list)
+            for raw in contents["samples"]:
+                try:
+                    sample, = select_samples(manifest, scope, raw["condition"], [raw["sample_id"]])
+                    if sample["sample_key"] != raw["sample_key"] or not raw["paired"]:
+                        raise RunInputError("Catalog identity or paired-image state is invalid")
+                    stage_sample(settings.data_root, sample)
+                    if raw.get("label"):
+                        stage_asset(settings.data_root, sample, "label")
+                    if spec.dataset_id in ("m3fd", "fmb"):
+                        names = attach_auxiliary_inputs(
+                            auxiliary[spec.dataset_id], sample, ("vis_sam", "inf_sam")
+                        )
+                        for name, asset in names.items():
+                            stage_auxiliary_input(settings.auxiliary_root, name, asset)
+                except (KeyError, OSError, ValueError) as error:
+                    raise RunInputError(
+                        f"Incomplete asset {spec.dataset_id}/{scope}/{raw.get('condition')}/"
+                        f"{raw.get('sample_id')}: {error}"
+                    ) from error
+                scope_keys.append(raw["sample_key"])
+                if raw["condition"] is not None:
+                    condition_keys[raw["condition"]].append(raw["sample_key"])
+
+            if len(scope_keys) != len(set(scope_keys)):
+                raise RunInputError(f"Duplicate sample keys in {spec.dataset_id}/{scope}")
+            entry["sample_keys"].extend(scope_keys)
+            scope_record = {
+                "sample_keys": scope_keys,
+                "expected_count": len(contents["samples"]),
+                "deployed_count": len(scope_keys),
+                "complete": len(scope_keys) == len(contents["samples"]),
+            }
+            if condition_keys:
+                scope_record["conditions"] = {
+                    condition: {
+                        "sample_keys": keys,
+                        # Catalog condition summaries contain metric counts, not sample rows.
+                        # Build this count from the verified samples traversed above.
+                        "expected_count": len(keys),
+                        "deployed_count": len(keys),
+                        "complete": True,
+                    }
+                    for condition, keys in condition_keys.items()
+                }
+            entry["scopes"][scope] = scope_record
+        if len(entry["sample_keys"]) != len(set(entry["sample_keys"])):
+            raise RunInputError(f"Duplicate sample keys across scopes in {spec.dataset_id}")
+        entry["sample_keys"].sort()
+        inventory[spec.dataset_id] = entry
+    return inventory
 
 
 def check_submission(manifest, snapshot):
@@ -105,8 +239,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("state", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--all-catalog-samples", action="store_true",
+                        help="Build and verify an inventory from every dataset catalog sample")
     args = parser.parse_args()
-    document = build_inventory(Settings.from_env(), args.state)
-    with args.output.open("x", encoding="utf-8") as stream:
+    settings = Settings.from_env()
+    if args.all_catalog_samples:
+        document = build_full_inventory(settings)
+        output = args.output
+    else:
+        document = build_inventory(settings, args.state)
+        output = args.output
+    with output.open("x", encoding="utf-8") as stream:
         json.dump(document, stream, indent=2)
         stream.write("\n")

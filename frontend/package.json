@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "test:selection": "playwright test --config playwright.selection.config.ts"
   },
   "dependencies": {
     "lucide-vue-next": "0.468.0",

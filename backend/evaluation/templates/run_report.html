@@ -59,6 +59,16 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,t
   <div class="scroll"><table><thead><tr>{% for key in columns %}<th>{{ key }}</th>{% endfor %}</tr></thead>
   <tbody>{% for row in task.class_rows %}<tr>{% for key in columns %}<td>{{ row[key] if row[key] is not none else '—' }}</td>{% endfor %}</tr>{% endfor %}</tbody>
   </table></div>
+  {% if family == 'segmentation' and task.get('confusion_matrix') %}
+  <h3>分割混淆矩阵</h3>
+  <p><small>行是真值类别，列是预测类别；类别编号对应本次运行冻结的类别协议。</small></p>
+  <div class="scroll"><table><thead><tr><th>真值 \ 预测</th>
+    {% for index in range(task.confusion_matrix | length) %}<th title="{{ run.task_protocol.classes[index] }}">{{ index }}</th>{% endfor %}
+  </tr></thead><tbody>
+    {% for row in task.confusion_matrix %}<tr><th scope="row" title="{{ run.task_protocol.classes[loop.index0] }}">{{ loop.index0 }}</th>
+      {% for value in row %}<td>{{ value }}</td>{% endfor %}</tr>{% endfor %}
+  </tbody></table></div>
+  {% endif %}
 </section>
 {% endfor %}
 {% if figures %}
@@ -75,7 +85,40 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,t
       </figure>
     {% endfor %}
     </div>
-    {% if detail.task == 'detection' %}<p>绿框为真值，橙框为预测。真值 {{ detail.targets | length }} 个，预测 {{ detail.predictions | length }} 个。</p>{% endif %}
+    {% if detail.task == 'detection' %}<p>绿框为真值，橙框为预测。真值 {{ detail.targets | length }} 个，预测 {{ detail.predictions | length }} 个；匹配阈值 IoU ≥ {{ detail.task_metrics.iou_threshold or 0.5 }}。</p>{% endif %}
+    {% if detail.task == 'detection' and detail.matches %}
+    <h4>检测匹配明细</h4>
+    <div class="scroll"><table><thead><tr><th>状态</th><th>类别</th><th>真值索引</th><th>预测索引</th><th>置信度</th><th>IoU</th></tr></thead><tbody>
+      {% for match in detail.matches %}
+      {% set prediction_value = match.get('prediction_index') %}
+      {% set target_value = match.get('target_index') %}
+      {% set prediction_index = prediction_value|int(-1) if prediction_value is not none and prediction_value != '' else -1 %}
+      {% set target_index = target_value|int(-1) if target_value is not none and target_value != '' else -1 %}
+      {% set prediction = detail.predictions[prediction_index] if prediction_index >= 0 and prediction_index < detail.predictions|length else none %}
+      {% set target = detail.targets[target_index] if target_index >= 0 and target_index < detail.targets|length else none %}
+      {% set class_value = prediction.class_id if prediction else (target.class_id if target else match.get('class_id')) %}
+      {% set class_id = class_value|int(-1) if class_value is not none and class_value != '' else -1 %}
+      <tr><td>{{ {'tp':'TP','fp':'FP','fn':'FN'}.get(match.status, match.status) }}</td>
+        <td>{{ run.task_protocol.classes[class_id] if class_id >= 0 and class_id < run.task_protocol.classes|length else '—' }}</td>
+        <td>{{ target_index if target_index >= 0 and target_index < detail.targets|length else '—' }}</td>
+        <td>{{ prediction_index if prediction_index >= 0 and prediction_index < detail.predictions|length else '—' }}</td>
+        <td>{{ prediction.score if prediction else '—' }}</td><td>{{ match.iou if match.iou is not none else '—' }}</td></tr>
+      {% endfor %}
+    </tbody></table></div>
+    {% endif %}
+    {% if detail.task == 'segmentation' and detail.task_metrics %}
+    <p>本样本有效像素 {{ detail.task_metrics.valid_pixels }}，正确像素 {{ detail.task_metrics.correct_pixels }}。</p>
+    {% endif %}
+    {% if detail.scores %}
+    <h4>本样本融合与质量指标</h4>
+    <div class="scroll"><table><thead><tr><th>指标</th><th>类型</th><th>得分</th><th>状态</th><th>设备</th><th>说明</th></tr></thead><tbody>
+      {% for score in detail.scores %}
+      <tr><th scope="row">{{ score.metric }}</th><td>{{ score.family }}</td><td>{{ score.score if score.score is not none else '—' }}</td>
+        <td>{{ {'ok':'成功','failed':'失败','undefined':'未定义','positive_infinity':'正无穷','negative_infinity':'负无穷'}.get(score.status, score.status) }}</td>
+        <td>{{ score.device }}</td><td>{{ score.reason or '—' }}</td></tr>
+      {% endfor %}
+    </tbody></table></div>
+    {% endif %}
   </article>
   {% endfor %}
 </section>

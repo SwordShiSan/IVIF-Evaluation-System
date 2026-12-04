@@ -30,7 +30,14 @@ case "${1:-status}" in
     [[ -f "$runtime/state/runs.sqlite3" ]]
     source "$root/.stage6_env.sh"
     export IVIF_STATE_ROOT="$runtime/state" IVIF_SQLITE_JOURNAL_MODE=WAL
-    export IVIF_DEPLOYED_SAMPLES="$root/deployment/samples.json"
+    assets="$root/deployment/current-data"
+    if [[ -d "$assets" ]]; then
+      assets="$(realpath -e -- "$assets")"
+      export IVIF_DATA_ROOT="$assets/data" IVIF_CATALOG_ROOT="$assets/catalog"
+      export IVIF_AUX_ROOT="$assets/auxiliary" IVIF_DEPLOYED_SAMPLES="$assets/deployment/samples.json"
+    else
+      export IVIF_DEPLOYED_SAMPLES="$root/deployment/samples.json"
+    fi
     export IVIF_AUTH_HASH_FILE="$root/deployment/auth.sha256"
     export IVIF_RUNNER_MODE=trusted-local IVIF_DESCRIBE_TIMEOUT_SECONDS=900
     export PYTHONDONTWRITEBYTECODE=1 TMPDIR="$runtime/tmp"
@@ -74,6 +81,17 @@ EOF
     ;;
   stop) "${ctl[@]}" shutdown ;;
   status) "${ctl[@]}" status ;;
+  restart)
+    if [[ -S "$runtime/supervisor.sock" ]]; then
+      "${ctl[@]}" shutdown
+      for _ in {1..100}; do
+        [[ ! -S "$runtime/supervisor.sock" ]] && break
+        sleep 0.2
+      done
+      [[ ! -S "$runtime/supervisor.sock" ]] || { echo "Supervisor did not stop cleanly." >&2; exit 2; }
+    fi
+    exec bash "$0" start
+    ;;
   restart-worker) "${ctl[@]}" restart worker ;;
   logs)
     case "${2:-web}" in
@@ -81,5 +99,5 @@ EOF
       *) exit 2 ;;
     esac
     ;;
-  *) echo "Usage: $0 {start|stop|status|restart-worker|logs [web|worker|supervisor]}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {start|stop|status|restart|restart-worker|logs [web|worker|supervisor]}" >&2; exit 2 ;;
 esac

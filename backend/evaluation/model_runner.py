@@ -29,7 +29,19 @@ MODEL_ARTIFACTS = {"fused_image": ("fused", ".png"), "detections": ("detections"
                    "segmentation_mask": ("segmentation", ".png")}
 BOOTSTRAP = Path(__file__).with_name("model_bootstrap.py")
 DESCRIBE_TIMEOUT = max(1, int(os.getenv("IVIF_DESCRIBE_TIMEOUT_SECONDS", "120")))
-INFERENCE_TIMEOUT = 1800
+
+
+def configured_timeout(name: str, default: int) -> int:
+    """Read a positive timeout in seconds, keeping long jobs deployable by environment."""
+    value = os.getenv(name, str(default))
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError) as error:
+        raise RuntimeError(f"{name} must be an integer number of seconds") from error
+    return max(1, seconds)
+
+
+INFERENCE_TIMEOUT = configured_timeout("IVIF_MODEL_INFERENCE_TIMEOUT_SECONDS", 1800)
 
 
 class RunnerError(RuntimeError):
@@ -83,6 +95,49 @@ def probe_device(image: str, device: str) -> None:
         "torch.zeros(1, device=device).cpu()"
     )
     _docker_run(image, device, ["-B", "-c", check, device], [], DESCRIBE_TIMEOUT)
+
+
+def available_cuda_devices(image: str) -> list[dict[str, str]]:
+    """Return CUDA devices visible to the same runtime used by evaluation."""
+    code = (
+        "import json, torch; "
+        "print(json.dumps([{'device': f'cuda:{i}', 'name': torch.cuda.get_device_name(i)} "
+        "for i in range(torch.cuda.device_count())] if torch.cuda.is_available() else []))"
+    )
+    if os.getenv("IVIF_RUNNER_MODE", "docker") == "trusted-local":
+        try:
+            completed = subprocess.run(
+                [sys.executable, "-B", "-c", code], capture_output=True, text=True,
+                timeout=DESCRIBE_TIMEOUT, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RunnerError(f"Could not inspect CUDA devices: {error}") from error
+    else:
+        command = [
+            "docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128",
+            "--log-driver=none", "--tmpfs=/tmp:rw,noexec,nosuid,nodev,size=64m",
+            "--gpus=all", "--entrypoint=python", image, "-B", "-c", code,
+        ]
+        try:
+            completed = subprocess.run(
+                command, capture_output=True, text=True, timeout=DESCRIBE_TIMEOUT, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise RunnerError(f"Could not inspect CUDA devices: {error}") from error
+    if completed.returncode:
+        detail = (completed.stderr or completed.stdout).strip()[-1200:]
+        raise RunnerError(f"CUDA runtime is unavailable: {detail or 'device query failed'}")
+    try:
+        devices = json.loads(completed.stdout.strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError) as error:
+        raise RunnerError("CUDA runtime returned an invalid device list") from error
+    if not isinstance(devices, list) or any(
+        not isinstance(item, dict) or not isinstance(item.get("device"), str)
+        or not isinstance(item.get("name"), str) for item in devices
+    ):
+        raise RunnerError("CUDA runtime returned an invalid device list")
+    return devices
 
 
 def _bind(source: Path, target: str, *, writable: bool = False) -> str:

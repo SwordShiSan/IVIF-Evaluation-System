@@ -1,17 +1,24 @@
 """Flask read APIs and same-origin frontend for the evaluation workbench."""
 
 from io import BytesIO
+from hashlib import sha256
 import json
 from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile
 
 from flask import Blueprint, abort, jsonify, render_template, request, send_file
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 from .comparison import compare
 from .dataset_specs import DATASETS
 from .deployed_catalog import deployed_catalog
 from .history import STATUSES, run_item
 from .review import Review, ReviewError, class_palette, image_bytes, report_image
-from .run_inputs import checked_path, load_manifest
+from .run_inputs import RunInputError, checked_path, load_manifest
+
+
+MAX_REPORT_SAMPLES = 6
+MAX_RESULT_PACKAGE_BYTES = 128 * 1024 * 1024
 
 
 def _page():
@@ -27,6 +34,45 @@ def _json_body():
     if not isinstance(data, dict):
         raise ValueError("Expected a JSON object")
     return data
+
+
+def _sample_keys(data):
+    keys = data.get("sample_keys", [])
+    if (not isinstance(keys, list) or len(keys) > MAX_REPORT_SAMPLES
+            or any(not isinstance(key, str) for key in keys)):
+        raise ValueError(f"最多选择 {MAX_REPORT_SAMPLES} 个样本证据")
+    if len(set(keys)) != len(keys):
+        raise ValueError("样本证据不能重复")
+    return keys
+
+
+def _report_figures(active, keys):
+    figures = []
+    for key in keys:
+        sample, detail = active.sample(key), active.evidence(key)
+        images = []
+        for kind, title in (("infrared", "红外"), ("visible", "可见光"), ("fused_image", "融合"),
+                            ("label", "真值掩码"), ("segmentation_mask", "预测掩码")):
+            if kind == "label" and detail["task"] != "segmentation":
+                continue
+            item = detail["assets"].get(kind)
+            if item:
+                source, error = None, item.get("error")
+                if item["status"] == "ok":
+                    try:
+                        source = report_image(active, sample, detail, kind)
+                    except ReviewError as failure:
+                        error = str(failure)
+                images.append({"title": title, "src": source, "error": error})
+        figures.append((detail, images))
+    return figures
+
+
+def _render_report(active, keys):
+    html = render_template("run_report.html", run=active.summary(), figures=_report_figures(active, keys)).encode("utf-8")
+    if len(html) > 24 * 1024 * 1024:
+        raise ReviewError("report_large", "报告体积超限，请减少所选样本", 413)
+    return html
 
 
 def workbench_blueprint(settings, history):
@@ -68,6 +114,40 @@ def workbench_blueprint(settings, history):
                 for item in manifest["scopes"][scope]["samples"]
                 if (not condition or item["condition"] == condition) and search in item["sample_id"].lower()]
         return jsonify(samples=rows[offset:offset + limit], total=len(rows))
+
+    @routes.get("/api/datasets/<dataset_id>/samples/<path:sample_key>/preview")
+    def sample_preview(dataset_id, sample_key):
+        manifest = deployed_catalog(load_manifest(settings, dataset_id))
+        scope = request.args.get("scope", manifest["default_scope"])
+        modality = request.args.get("modality", "visible")
+        if modality not in ("infrared", "visible"):
+            raise ValueError("modality must be infrared or visible")
+        if scope not in manifest["scopes"]:
+            raise ValueError("Unknown scope")
+        sample = next((item for item in manifest["scopes"][scope]["samples"]
+                       if item["sample_key"] == sample_key), None)
+        if sample is None:
+            raise ReviewError("sample_unavailable", "样本不在当前已部署范围内", 404)
+        asset = sample.get(modality)
+        if asset is None:
+            raise ReviewError("asset_unavailable", f"样本缺少{modality}图像", 404)
+        try:
+            path = checked_path(settings.data_root, f"{manifest['relative_root']}/{asset['path']}")
+            raw = path.read_bytes()
+            if sha256(raw).hexdigest() != asset["sha256"]:
+                raise ReviewError("asset_changed", "样本图像摘要与数据清单不符", 409)
+            with Image.open(BytesIO(raw)) as decoded:
+                image = ImageOps.contain(decoded.convert("RGB"), (480, 360), Image.Resampling.LANCZOS)
+                output = BytesIO()
+                image.save(output, format="JPEG", quality=82, optimize=True)
+        except ReviewError:
+            raise
+        except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError) as error:
+            raise ReviewError("asset_unreadable", "样本预览图无法读取", 422) from error
+        response = send_file(BytesIO(output.getvalue()), mimetype="image/jpeg", max_age=0)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "private, max-age=300"
+        return response
 
     @routes.get("/api/model-packages")
     def registry():
@@ -130,30 +210,103 @@ def workbench_blueprint(settings, history):
     @routes.post("/api/runs/<run_id>/report")
     def report(run_id):
         active = review(run_id)
-        keys = _json_body().get("sample_keys", [])
-        if not isinstance(keys, list) or len(keys) > 6 or any(not isinstance(key, str) for key in keys):
-            raise ValueError("HTML 报告最多选择 6 个样本")
-        if len(set(keys)) != len(keys):
-            raise ValueError("报告样本不能重复")
-        figures = []
+        keys = _sample_keys(_json_body())
+        html = _render_report(active, keys)
+        return send_file(BytesIO(html), mimetype="text/html", as_attachment=True,
+                         download_name=f"{run_id}.html")
+
+    @routes.post("/api/runs/<run_id>/package")
+    def result_package(run_id):
+        active = review(run_id)
+        keys = _sample_keys(_json_body())
+        files = {}
+        total_bytes = 0
+
+        def add_file(name, data):
+            nonlocal total_bytes
+            if not isinstance(data, bytes):
+                data = data.encode("utf-8")
+            if (name.startswith("/") or "\\" in name or ".." in Path(name).parts
+                    or name in files):
+                raise ReviewError("package_path", "结果包路径无效", 500)
+            total_bytes += len(data)
+            if total_bytes > MAX_RESULT_PACKAGE_BYTES:
+                raise ReviewError("package_large", "结果包超过 128 MiB，请减少所选图像", 413)
+            files[name] = data
+
+        summary = active.summary()
+        run_json = json.dumps(summary, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
+        add_file("run.json", run_json)
+        config = active.path("config.json").read_bytes()
+        if json.loads(config) != active.snapshot:
+            raise ReviewError("snapshot_changed", "发布快照与运行记录不符", 409)
+        add_file("config.json", config)
+        add_file("artifacts.json", active.path("artifacts.json").read_bytes())
+        task_path = active.directory() / "task-results.json"
+        if active.snapshot.get("task_protocol") and task_path.is_file():
+            add_file("task-results.json", task_path.read_bytes())
+        result = active.record.get("result") or {}
+        for filename in result.get("csv", []):
+            key = filename[:-4] if filename.endswith(".csv") else filename
+            add_file(f"csv/{filename}", active.csv_path(key).read_bytes())
+        report = _render_report(active, keys)
+        add_file("report.html", report)
+
+        evidence_index = []
         for key in keys:
-            sample, detail = active.sample(key), active.evidence(key)
-            images = []
-            for kind, title in (("infrared", "红外"), ("visible", "可见光"), ("fused_image", "融合"),
-                                ("label", "真值掩码"), ("segmentation_mask", "预测掩码")):
-                if kind == "label" and detail["task"] != "segmentation":
+            sample = active.sample(key)
+            digest_dir = sha256(key.encode("utf-8")).hexdigest()[:16]
+            detail = active.evidence(key)
+            entry = {"sample_key": key, "sample_id": sample["sample_id"],
+                     "condition": sample.get("condition"), "assets": []}
+            for kind in ("infrared", "visible", "fused_image", "label", "detections", "segmentation_mask"):
+                if detail["assets"].get(kind, {}).get("status") != "ok":
                     continue
-                item = detail["assets"].get(kind)
-                if item:
-                    source, error = None, item.get("error")
-                    if item["status"] == "ok":
-                        try:
-                            source = report_image(active, sample, detail, kind)
-                        except ReviewError as failure:
-                            error = str(failure)
-                    images.append({"title": title, "src": source, "error": error})
-            figures.append((detail, images))
-        return html_download("run_report.html", run_id, run=active.summary(), figures=figures)
+                raw = active.asset(sample, kind)
+                if kind == "detections":
+                    suffix = ".json"
+                else:
+                    if kind in ("infrared", "visible", "label"):
+                        asset = sample[kind]
+                    else:
+                        asset = active.artifact_index().get(key, {}).get("artifacts", {}).get(kind)
+                    suffix = Path(asset["path"]).suffix if asset else ""
+                    suffix = suffix or (".png" if kind != "label" else ".bin")
+                archive_path = f"evidence/{digest_dir}/{kind}{suffix.lower()}"
+                add_file(archive_path, raw)
+                asset_item = {"kind": kind, "path": archive_path, "bytes": len(raw),
+                              "sha256": sha256(raw).hexdigest()}
+                entry["assets"].append(asset_item)
+                if kind == "label" and "boxes" in sample["label"]:
+                    boxes = active.boxes(raw, sample, predictions=False)
+                    box_path = f"evidence/{digest_dir}/ground-truth-pixel-xyxy.json"
+                    box_bytes = json.dumps(boxes, ensure_ascii=False, allow_nan=False, indent=2).encode("utf-8")
+                    add_file(box_path, box_bytes)
+                    entry["assets"].append({"kind": "ground-truth-pixel-xyxy", "path": box_path,
+                                            "bytes": len(box_bytes), "sha256": sha256(box_bytes).hexdigest()})
+            evidence_index.append(entry)
+        add_file("evidence-index.json", json.dumps(evidence_index, ensure_ascii=False,
+                                                     allow_nan=False, indent=2).encode("utf-8"))
+        readme = ("# IVIF 评测结果包\n\n"
+                  f"- 运行：`{active.info['id']}`\n- 数据集：`{active.info['dataset_id']}` / `{active.info['scope']}`\n"
+                  f"- 模型：{active.info['model_name']}\n- 计划样本：{active.info['planned_count']}\n"
+                  f"- 证据图像：{len(evidence_index)} 个已选样本\n\n"
+                  "完整逐图结果和任务表位于 `csv/`；`report.html` 可离线打开。原始证据位于 `evidence/`，"
+                  "映射见 `evidence-index.json`。`manifest.json` 校验归档成员的 SHA-256 和字节数。\n")
+        add_file("README.md", readme)
+        manifest = {"schema_version": 1, "run_id": active.info["id"], "files": [
+            {"path": name, "bytes": len(data), "sha256": sha256(data).hexdigest()}
+            for name, data in sorted(files.items())
+        ]}
+        add_file("manifest.json", json.dumps(manifest, ensure_ascii=False, allow_nan=False,
+                                               indent=2).encode("utf-8"))
+        archive = BytesIO()
+        with ZipFile(archive, "w", compression=ZIP_DEFLATED, compresslevel=1) as zipped:
+            for name, data in files.items():
+                zipped.writestr(name, data)
+        archive.seek(0)
+        return send_file(archive, mimetype="application/zip", as_attachment=True,
+                         download_name=f"{run_id}-results.zip")
 
     @routes.post("/api/run-comparisons")
     def comparison():

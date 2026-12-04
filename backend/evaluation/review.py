@@ -171,7 +171,9 @@ class Review:
         self.directory()
         target = sample.get("label")
         task = self.snapshot.get("task_protocol") or {}
-        family = next(iter(self.task()), "")
+        task_results = self.task()
+        family = next(iter(task_results), "")
+        task_sample = task_results.get(family, {}).get("samples", {}).get(key, {}) if family else {}
         palette = class_palette(task)
         items = {}
         targets, predictions = [], []
@@ -191,12 +193,29 @@ class Review:
             except ReviewError as error:
                 items[kind] = {"status": error.code, "error": str(error)}
         matches = [row for row in self.csv_rows("detection-matches") if row["sample_key"] == key] if family == "detection" else []
+        task_metrics = {}
+        if family == "detection":
+            details = task_sample.get("details", {})
+            task_metrics = {name: details.get(name, 0) for name in ("iou_threshold", "tp", "fp", "fn")}
+        elif family == "segmentation" and task_sample.get("confusion_matrix"):
+            matrix = task_sample["confusion_matrix"]
+            class_count = len(task.get("classes", []))
+            per_class_iou = []
+            for class_id in range(class_count):
+                intersection = int(matrix[class_id][class_id])
+                target_count = sum(matrix[class_id])
+                prediction_count = sum(matrix[row][class_id] for row in range(class_count))
+                union = target_count + prediction_count - intersection
+                per_class_iou.append(intersection / union if union else None)
+            task_metrics = {name: task_sample.get(name) for name in ("valid_pixels", "correct_pixels")}
+            task_metrics["per_class_iou"] = per_class_iou
         visible = sample["visible"] or {}
         return {
             "sample_key": key, "sample_id": sample["sample_id"], "condition": sample.get("condition"),
             "width": visible.get("width"), "height": visible.get("height"), "assets": items,
             "task": family, "classes": task.get("classes", []), "palette": palette,
             "targets": targets, "predictions": predictions, "matches": matches,
+            "task_metrics": task_metrics,
             "scores": [row for row in self.csv_rows("samples") if row["sample_key"] == key],
         }
 

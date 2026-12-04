@@ -7,6 +7,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+from zipfile import ZipFile
 
 from PIL import Image
 
@@ -14,6 +16,7 @@ from evaluation.api import create_app
 from evaluation.comparison import compare
 from evaluation.run_inputs import Settings, file_digest
 from evaluation.run_store import RunStore, runs
+from evaluation.workbench import _render_report
 
 
 KEY = "fmb/version/val/00043"
@@ -150,6 +153,75 @@ class WorkbenchTests(unittest.TestCase):
         self.assertNotIn("src=\"/api", html)
         self.assertEqual(self.client.post(f"/api/runs/{RUN_B}/report?source=previous",
                                           json={"sample_keys": [KEY] * 7}).status_code, 422)
+
+    def test_offline_detection_report_renders_string_match_indices(self):
+        run = {
+            "model_name": "detector", "dataset_id": "m3fd", "source": "main", "id": RUN_A,
+            "status": "SUCCEEDED", "scope": "val", "condition": None, "planned_count": 1,
+            "device": "cpu", "seed": 12345, "manifest_sha256": "manifest", "model_sha256": "weight",
+            "task_protocol": {"source": "native", "weight_source": "native", "weight_sha256": "weight",
+                              "ignore_ids": [], "exclude_from_mean": [], "classes": ["Car", "Bus"]},
+            "rows": [], "tasks": {"detection": {"class_rows": []}},
+        }
+        detail = {
+            "sample_id": "00048", "condition": None, "task": "detection",
+            "targets": [{"class_id": 0}, {"class_id": 0}],
+            "predictions": [{"class_id": 0, "score": 0.9}, {"class_id": 1, "score": 0.8}],
+            "matches": [
+                {"status": "tp", "class_id": "0", "target_index": "0", "prediction_index": "0", "iou": "1"},
+                {"status": "fp", "class_id": "1", "target_index": "", "prediction_index": "1", "iou": ""},
+                {"status": "fn", "class_id": "0", "target_index": "1", "prediction_index": "", "iou": ""},
+                {"status": "fp", "class_id": "99", "target_index": "-1", "prediction_index": "99", "iou": ""},
+            ],
+            "task_metrics": {"iou_threshold": 0.5}, "scores": [],
+        }
+        active = SimpleNamespace(summary=lambda: run)
+        with self.client.application.app_context(), patch("evaluation.workbench._report_figures", return_value=[(detail, [])]):
+            html = _render_report(active, [KEY]).decode("utf-8")
+        self.assertIn("检测匹配明细", html)
+        self.assertIn("TP", html)
+        self.assertIn("FP", html)
+        self.assertIn("FN", html)
+        self.assertIn("Car", html)
+        self.assertIn("Bus", html)
+        self.assertIn("0.9", html)
+        self.assertIn("IoU ≥ 0.5", html)
+
+    def test_result_package_contains_full_tables_verified_evidence_and_offline_report(self):
+        response = self.client.post(f"/api/runs/{RUN_B}/package?source=previous", json={"sample_keys": [KEY]})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/zip")
+        with ZipFile(BytesIO(response.data)) as archive:
+            names = set(archive.namelist())
+            self.assertTrue({"README.md", "run.json", "config.json", "artifacts.json", "report.html",
+                             "csv/samples.csv", "csv/summary.csv", "evidence-index.json", "manifest.json"}.issubset(names))
+            index = json.loads(archive.read("evidence-index.json"))
+            self.assertEqual(index[0]["sample_key"], KEY)
+            self.assertEqual({item["kind"] for item in index[0]["assets"]},
+                             {"infrared", "visible", "fused_image"})
+            report = archive.read("report.html").decode("utf-8")
+            self.assertIn("本样本融合与质量指标", report)
+            self.assertIn("2.5", report)
+            manifest = json.loads(archive.read("manifest.json"))
+            for entry in manifest["files"]:
+                data = archive.read(entry["path"])
+                self.assertEqual(entry["bytes"], len(data))
+                self.assertEqual(entry["sha256"], hashlib.sha256(data).hexdigest())
+
+    def test_result_package_allows_no_images_and_rejects_invalid_or_oversized_requests(self):
+        response = self.client.post(f"/api/runs/{RUN_B}/package?source=previous", json={})
+        self.assertEqual(response.status_code, 200)
+        with ZipFile(BytesIO(response.data)) as archive:
+            self.assertEqual(json.loads(archive.read("evidence-index.json")), [])
+            self.assertIn("csv/samples.csv", archive.namelist())
+        duplicate = self.client.post(f"/api/runs/{RUN_B}/package?source=previous", json={"sample_keys": [KEY, KEY]})
+        self.assertEqual(duplicate.status_code, 422)
+        too_many = self.client.post(f"/api/runs/{RUN_B}/package?source=previous", json={"sample_keys": ["a"] * 7})
+        self.assertEqual(too_many.status_code, 422)
+        with patch("evaluation.workbench.MAX_RESULT_PACKAGE_BYTES", 1):
+            oversized = self.client.post(f"/api/runs/{RUN_B}/package?source=previous", json={})
+        self.assertEqual(oversized.status_code, 413)
+        self.assertEqual(oversized.json["code"], "package_large")
 
     def test_published_asset_cannot_point_outside_run(self):
         path = self.archive / "runs" / RUN_B / "artifacts.json"
