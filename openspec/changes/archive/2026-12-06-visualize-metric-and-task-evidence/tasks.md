@@ -15,6 +15,6 @@
 ## 3. Verification and delivery
 
 - [x] 3.1 Add focused backend and frontend coverage for density, task browsing, overlays, and exports.
-- [ ] 3.2 Run the backend suite and frontend build/E2E checks that cover the affected flows.
-- [ ] 3.3 Update user documentation and validation notes; validate and archive the OpenSpec change.
-- [ ] 3.4 Deploy the reviewed release to the campus workbench, verify the tunnel entry point, and push the source change to GitHub main.
+- [x] 3.2 Run the backend suite and frontend build/E2E checks that cover the affected flows.
+- [x] 3.3 Update user documentation and validation notes; validate and archive the OpenSpec change.
+- [x] 3.4 Deploy the reviewed release to the campus workbench and verify the tunnel entry point. Push the source change after OpenSpec archival.
