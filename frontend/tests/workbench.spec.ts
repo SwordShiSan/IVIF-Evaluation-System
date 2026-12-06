@@ -59,7 +59,7 @@ test('registers, preflights, submits and verifies a real CPU cascade', async ({ 
   await page.getByRole('button', { name: '目标检测', exact: true }).click()
   await page.getByRole('button', { name: '查看 mAP@0.50 样本' }).click()
   await page.getByRole('button', { name: '00048', exact: true }).click()
-  await expect(page.getByRole('heading', { name: '样本证据 · 00048' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '目标检测可视化 · 00048' })).toBeVisible()
   await expect(page.getByLabel('真值框', { exact: false })).toBeChecked()
   const summary = await (await page.request.get('/api/runs/' + first.run_id + '/summary')).json()
   expect(summary.rows.find((row: { metric: string }) => row.metric === 'map50').target_count).toBe(11)
@@ -98,14 +98,18 @@ test('reads archives, toggles evidence and exports an offline report', async ({ 
 
   await page.goto('/runs/main/' + nativeFmb)
   await expect(page.getByText('原生输出', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: /语义分割可视化/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: '原始 ID 掩码' })).toBeVisible()
   await page.getByRole('button', { name: '语义分割', exact: true }).click()
   await expect(page.getByText('排除类别 Bicycle', { exact: false })).toBeVisible()
 
   await page.goto('/runs/main/' + cascadeM3fd)
+  await expect(page.getByRole('heading', { name: /目标检测可视化/ })).toBeVisible()
+  await expect(page.getByRole('link', { name: '原尺寸叠框图' })).toBeVisible()
   await page.getByRole('button', { name: '目标检测', exact: true }).click()
   await page.getByRole('button', { name: '查看 mAP@0.50 样本' }).click()
   await page.getByRole('button', { name: '00048', exact: true }).click()
-  await expect(page.getByRole('heading', { name: '样本证据 · 00048' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '目标检测可视化 · 00048' })).toBeVisible()
   await page.getByRole('button', { name: '放大' }).click()
   await expect(page.getByLabel('缩放比例')).toHaveText('150%')
   await page.locator('.viewport').first().focus()
@@ -125,7 +129,7 @@ test('reads archives, toggles evidence and exports an offline report', async ({ 
   await expect(page.getByRole('cell', { name: '0.476077', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '查看 mIoU 样本' }).click()
   await page.getByRole('button', { name: '00043', exact: true }).click()
-  await expect(page.getByRole('heading', { name: '样本证据 · 00043' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '语义分割可视化 · 00043' })).toBeVisible()
   await page.getByLabel('分割叠加').selectOption('label')
   await expect(page.getByAltText('真值掩码')).toBeVisible()
   await page.getByRole('checkbox', { name: /在 HTML 中包含样本 00043/ }).check()
@@ -183,6 +187,12 @@ test('ranks compatible runs and keeps navigation usable on a narrow screen', asy
   await page.getByLabel('指标', { exact: true }).selectOption('en')
   await page.getByRole('button', { name: '比较 2 项运行' }).click()
   await expect(page.getByText('第 1 名', { exact: true })).toHaveCount(2)
+  await expect(page.getByRole('heading', { name: '指标分布对比' })).toBeVisible()
+  await expect(page.getByRole('img', { name: /小提琴图/ }).first()).toBeVisible()
+  const [violin] = await Promise.all([
+    page.waitForEvent('download'), page.getByRole('button', { name: '导出 SVG' }).click(),
+  ])
+  expect(violin.suggestedFilename()).toContain('-violin.svg')
   const comparison = await (await page.request.post('/api/run-comparisons', { data: {
     metric: 'miou', runs: [{ id: nativeFmb, source: 'main' }, { id: cascadeFmb, source: 'main' }],
   } })).json()

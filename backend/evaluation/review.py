@@ -5,7 +5,7 @@ import csv
 from hashlib import sha256
 from io import BytesIO
 import json
-from math import isfinite
+from math import exp, isfinite, sqrt
 
 from PIL import Image, ImageDraw, ImageOps
 
@@ -43,6 +43,42 @@ def finite(value):
     except (TypeError, ValueError):
         return None
     return number if isfinite(number) else None
+
+
+def violin_density(values, point_count=81):
+    """Return a bounded Gaussian-kernel density curve normalized for violin width."""
+    if len(values) < 2:
+        return []
+    low, high = min(values), max(values)
+    if not high > low:
+        return []
+    count = len(values)
+    mean = sum(values) / count
+    deviation = sqrt(sum((value - mean) ** 2 for value in values) / count)
+    ordered = sorted(values)
+
+    def quantile(fraction):
+        position = (count - 1) * fraction
+        lower = int(position)
+        upper = min(lower + 1, count - 1)
+        return ordered[lower] + (ordered[upper] - ordered[lower]) * (position - lower)
+
+    robust_deviation = (quantile(.75) - quantile(.25)) / 1.34
+    scale = min(deviation, robust_deviation) if robust_deviation > 0 else deviation
+    bandwidth = .9 * scale * count ** -.2
+    if not bandwidth > 0:
+        return []
+    step = (high - low) / (point_count - 1)
+    densities = []
+    for index in range(point_count):
+        score = low + index * step
+        density = sum(exp(-.5 * ((score - value) / bandwidth) ** 2) for value in values)
+        densities.append((score, density))
+    maximum = max(value for _, value in densities)
+    if not maximum > 0:
+        return []
+    return [{"score": score, "relative_density": density / maximum}
+            for score, density in densities]
 
 
 def class_palette(protocol):
@@ -164,8 +200,21 @@ class Review:
             "planned_count": len(rows), "status_counts": statuses, "finite_count": len(values),
             "min": values[0] if values else None, "q1": quantile(.25), "median": quantile(.5),
             "q3": quantile(.75), "max": values[-1] if values else None, "bins": bins,
+            "density": violin_density(values),
             "best_samples": ordered[:5], "worst_samples": list(reversed(ordered[-5:])),
         }
+
+    def task_samples(self, family, offset=0, limit=20):
+        results = self.task()
+        task = results.get(family)
+        if family not in ("detection", "segmentation") or task is None:
+            raise ReviewError("task_unavailable", "该运行没有此类任务预测", 404)
+        sample_results = task.get("samples", {})
+        rows = [{"sample_key": sample["sample_key"], "sample_id": sample["sample_id"],
+                 "condition": sample.get("condition"),
+                 "status": sample_results.get(sample["sample_key"], {}).get("status", "missing")}
+                for sample in self.snapshot["samples"]]
+        return {"family": family, "samples": rows[offset:offset + limit], "total": len(rows)}
 
     def pr_curve(self, class_id, iou_threshold=0.5):
         task = self.task()
@@ -254,13 +303,15 @@ class Review:
             raise ReviewError("invalid_detection", "检测框格式、坐标或类别无效", 422) from error
         return rows
 
-    def evidence(self, key):
+    def evidence(self, key, family=None):
         sample = self.sample(key)
         self.directory()
         target = sample.get("label")
         task = self.snapshot.get("task_protocol") or {}
         task_results = self.task()
-        family = next(iter(task_results), "")
+        if family and family not in task_results:
+            raise ReviewError("task_unavailable", "该运行没有此类任务预测", 404)
+        family = family or next(iter(task_results), "")
         task_sample = task_results.get(family, {}).get("samples", {}).get(key, {}) if family else {}
         palette = class_palette(task)
         items = {}
@@ -350,6 +401,15 @@ def report_image(review, sample, detail, kind):
             for box in boxes:
                 x1, y1, x2, y2 = box["xyxy"]
                 draw.rectangle((x1 * ratio_x, y1 * ratio_y, x2 * ratio_x, y2 * ratio_y), outline=color, width=2)
+    elif kind == "fused_image" and detail["task"] == "segmentation":
+        mask = Image.open(BytesIO(image_bytes(
+            review.asset(sample, "segmentation_mask"), palette=detail["palette"],
+            ignore=review.snapshot.get("task_protocol", {}).get("ignore_ids", ()),
+        ))).convert("RGBA")
+        mask = ImageOps.contain(mask, (720, 480), Image.Resampling.NEAREST)
+        alpha = mask.getchannel("A").point(lambda value: round(value * 112 / 255))
+        mask.putalpha(alpha)
+        image = Image.alpha_composite(image, mask)
     buffer = BytesIO()
     image.save(buffer, "PNG", optimize=True)
     return "data:image/png;base64," + b64encode(buffer.getvalue()).decode("ascii")

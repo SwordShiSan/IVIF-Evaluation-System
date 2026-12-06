@@ -3,8 +3,9 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Activity, ArrowLeft, ChevronRight, Download, FileJson, FileText, Images, Layers3 } from 'lucide-vue-next'
 import ImageEvidence from '../components/ImageEvidence.vue'
+import MetricViolinPlot from '../components/MetricViolinPlot.vue'
 import { api, datasetsName, date, errorText, familyName, metricName, number, post, runApi, send, sourceName, statusName, taskName, weightName } from '../lib'
-import type { Evidence, Family, MetricRow, PrecisionRecallCurve, Run, SampleScore, ScoreDistribution, Summary } from '../lib'
+import type { Evidence, Family, MetricRow, PrecisionRecallCurve, Run, SampleScore, ScoreDistribution, Summary, TaskSamples } from '../lib'
 
 const route = useRoute()
 const reference = computed(() => ({ source: String(route.params.source), id: String(route.params.id) }))
@@ -33,6 +34,13 @@ const distributionMetric = ref('')
 const distribution = ref<ScoreDistribution | null>(null)
 const distributionLoading = ref(false)
 const distributionError = ref('')
+const taskFamily = ref<'detection' | 'segmentation' | ''>('')
+const taskOffset = ref(0)
+const taskSamples = ref<TaskSamples['samples']>([])
+const taskSampleCount = ref(0)
+const taskSamplesLoading = ref(false)
+const taskSamplesError = ref('')
+const shouldScrollEvidence = ref(false)
 const prClassId = ref(0)
 const prCurve = ref<PrecisionRecallCurve | null>(null)
 const prCurveError = ref('')
@@ -41,10 +49,19 @@ const sampleSection = ref<HTMLElement | null>(null)
 const evidenceSection = ref<HTMLElement | null>(null)
 const running = computed(() => info.value?.status === 'QUEUED' || info.value?.status === 'RUNNING')
 const families = computed(() => [...new Set(summary.value?.rows.map(row => row.family) || [])])
+const taskFamilies = computed(() => (['detection', 'segmentation'] as const).filter(family => !!summary.value?.tasks[family]))
 const conditions = computed(() => [...new Set(summary.value?.rows.map(row => row.condition).filter(Boolean) || [])])
 const activeRows = computed(() => summary.value?.rows.filter(row => row.family === activeFamily.value
   && row.condition === condition.value) || [])
 const taskResult = computed(() => summary.value?.tasks[activeFamily.value])
+const taskPages = computed(() => Math.max(1, Math.ceil(taskSampleCount.value / 12)))
+const taskPage = computed(() => Math.floor(taskOffset.value / 12) + 1)
+const taskSelectedIsCurrentPage = computed(() => taskSamples.value.some(item => item.sample_key === sampleKey.value))
+const distributionSeries = computed(() => distribution.value ? [{
+  label: info.value?.model_name || '当前运行', sampleCount: distribution.value.finite_count,
+  min: distribution.value.min, q1: distribution.value.q1, median: distribution.value.median,
+  q3: distribution.value.q3, max: distribution.value.max, density: distribution.value.density,
+}] : [])
 const confusionMaximum = computed(() => Math.max(0, ...(taskResult.value?.confusion_matrix?.flat() || [])))
 const histogramMaximum = computed(() => Math.max(1, ...(distribution.value?.bins.map(item => item.count) || [])))
 const prPolyline = computed(() => (prCurve.value?.points || [])
@@ -85,6 +102,11 @@ watch([reference, loadRevision], async ([run], __, cleanup) => {
   gpuTelemetry.value = null
   metric.value = ''
   sampleKey.value = ''
+  taskFamily.value = ''
+  taskOffset.value = 0
+  taskSamples.value = []
+  taskSampleCount.value = 0
+  shouldScrollEvidence.value = false
   condition.value = ''
   reportError.value = ''
   error.value = ''
@@ -105,6 +127,7 @@ watch([reference, loadRevision], async ([run], __, cleanup) => {
       } else if (status.result?.csv?.includes('summary.csv')) {
         summary.value = await api<Summary>(runApi(run, '/summary'), { signal: controller.signal })
         activeFamily.value = families.value[0] || 'fusion'
+        taskFamily.value = taskFamilies.value[0] || ''
       }
     } catch (cause) { if (!controller.signal.aborted) error.value = errorText(cause) }
   }
@@ -125,6 +148,29 @@ watch([distributionMetric, condition, summary], async ([metricId, selectedCondit
   } catch (cause) { if (!controller.signal.aborted) distributionError.value = errorText(cause) }
   finally { if (!controller.signal.aborted) distributionLoading.value = false }
 })
+
+watch([reference, taskFamily, taskOffset, summary], async ([run, selectedFamily, offset, currentSummary], __, cleanup) => {
+  taskSamples.value = []
+  taskSamplesError.value = ''
+  if (!currentSummary || !selectedFamily) { taskSamplesLoading.value = false; return }
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  taskSamplesLoading.value = true
+  try {
+    const page = await api<TaskSamples>(runApi(run, '/task-samples', {
+      family: selectedFamily, offset, limit: 12,
+    }), { signal: controller.signal })
+    taskSamples.value = page.samples
+    taskSampleCount.value = page.total
+    if (!page.samples.some(item => item.sample_key === sampleKey.value)) {
+      const first = page.samples.find(item => item.status === 'ok') || page.samples[0]
+      shouldScrollEvidence.value = false
+      sampleKey.value = first?.sample_key || ''
+    }
+  } catch (cause) { if (!controller.signal.aborted) taskSamplesError.value = errorText(cause) }
+  finally { if (!controller.signal.aborted) taskSamplesLoading.value = false }
+})
+watch(taskFamily, () => { taskOffset.value = 0 }, { flush: 'sync' })
 
 watch([activeFamily, prClassId, summary], async (_, __, cleanup) => {
   prCurve.value = null
@@ -160,7 +206,7 @@ watch([metric, condition, sampleStatus, sampleOffset, summary], async (_, __, cl
   } catch (cause) { if (!controller.signal.aborted) sampleError.value = errorText(cause) }
   finally { if (!controller.signal.aborted) loadingSamples.value = false }
 })
-watch([sampleKey, reference], async ([key, run], __, cleanup) => {
+watch([sampleKey, reference, taskFamily], async ([key, run, selectedFamily], __, cleanup) => {
   evidence.value = null
   evidenceError.value = ''
   if (!key) { evidenceLoading.value = false; return }
@@ -168,9 +214,12 @@ watch([sampleKey, reference], async ([key, run], __, cleanup) => {
   cleanup(() => controller.abort())
   evidenceLoading.value = true
   try {
-    evidence.value = await api<Evidence>(runApi(run, '/evidence', { sample_key: key }), { signal: controller.signal })
+    evidence.value = await api<Evidence>(runApi(run, '/evidence', {
+      sample_key: key, family: selectedFamily || undefined,
+    }), { signal: controller.signal })
     await nextTick()
-    evidenceSection.value?.scrollIntoView({ block: 'start' })
+    if (shouldScrollEvidence.value) evidenceSection.value?.scrollIntoView({ block: 'start' })
+    shouldScrollEvidence.value = false
   } catch (cause) { if (!controller.signal.aborted) evidenceError.value = errorText(cause) }
   finally { if (!controller.signal.aborted) evidenceLoading.value = false }
 })
@@ -189,7 +238,19 @@ function inspectScore(sample: { sample_key: string }, selectedMetric: string) {
   sampleKey.value = ''
   sampleStatus.value = ''
   metric.value = selectedMetric
+  shouldScrollEvidence.value = true
   void nextTick(() => { sampleKey.value = sample.sample_key })
+}
+function selectEvidence(key: string) {
+  shouldScrollEvidence.value = true
+  sampleKey.value = key
+}
+function selectTaskSample(key: string) {
+  shouldScrollEvidence.value = false
+  sampleKey.value = key
+}
+function onTaskSampleChange(event: Event) {
+  selectTaskSample((event.target as HTMLSelectElement).value)
 }
 function toggleReport(key: string, label: string) {
   if (reportKeys.value[key]) delete reportKeys.value[key]
@@ -269,6 +330,33 @@ async function downloadPackage() {
   </template>
 
   <template v-if="summary">
+    <section v-if="taskFamily" ref="evidenceSection" class="card evidence-card task-gallery spaced anchor">
+      <div class="section-heading"><div class="section-icon"><Images :size="18"/></div><div>
+        <h2>{{ taskFamily === 'detection' ? '目标检测可视化' : '语义分割可视化' }}<span v-if="evidence"> · {{ evidence.sample_id }}</span></h2>
+        <p>直接浏览本次推理的任务结果；可下载原尺寸叠加图、预测 JSON 或类别 ID 掩码。</p>
+      </div></div>
+      <div class="task-gallery-controls">
+        <label class="task-sample-select">评测样本<select :value="sampleKey" aria-label="任务可视化样本"
+          @change="onTaskSampleChange">
+          <option v-if="sampleKey && !taskSelectedIsCurrentPage" :value="sampleKey">当前样本 · {{ evidence?.sample_id || sampleKey }}</option>
+          <option v-for="item in taskSamples" :key="item.sample_key" :value="item.sample_key">
+            {{ item.sample_id }}{{ item.condition ? ' · ' + item.condition : '' }} · {{ statusName[item.status] || item.status }}
+          </option>
+        </select></label>
+        <label v-if="taskFamilies.length > 1" class="task-family-select">任务<select v-model="taskFamily" aria-label="可视化任务类型">
+          <option v-for="family in taskFamilies" :key="family" :value="family">{{ familyName[family] }}</option>
+        </select></label>
+        <div class="pagination task-gallery-pagination"><span>{{ taskSampleCount.toLocaleString('zh-CN') }} 张 · 第 {{ taskPage }} / {{ taskPages }} 页</span>
+          <button class="button outline" :disabled="taskOffset === 0 || taskSamplesLoading" @click="taskOffset = Math.max(0, taskOffset - 12)">上一页</button>
+          <button class="button outline" :disabled="taskOffset + 12 >= taskSampleCount || taskSamplesLoading" @click="taskOffset += 12">下一页</button>
+        </div>
+      </div>
+      <p v-if="taskSamplesError" class="notice error" role="alert">{{ taskSamplesError }}</p>
+      <p v-else-if="evidenceError" class="notice error" role="alert">{{ evidenceError }}</p>
+      <p v-else-if="evidenceLoading || (taskSamplesLoading && !evidence)" class="empty-state">正在读取任务样本…</p>
+      <ImageEvidence v-else-if="evidence" :run="reference" :evidence="evidence"/>
+    </section>
+
     <section class="card table-card">
       <div class="section-heading table-padding"><div class="section-icon"><Activity :size="18"/></div>
         <div><h2>指标汇总</h2><p>打开一项指标查看支撑样本。</p></div>
@@ -303,6 +391,9 @@ async function downloadPackage() {
           <div><dt>Q3</dt><dd>{{ number(distribution.q3) }}</dd></div><div><dt>最大</dt><dd>{{ number(distribution.max) }}</dd></div>
           <div><dt>失败 / 未定义 / 无穷</dt><dd>{{ distribution.status_counts.failed || 0 }} / {{ distribution.status_counts.undefined || 0 }} / {{ (distribution.status_counts.positive_infinity || 0) + (distribution.status_counts.negative_infinity || 0) }}</dd></div>
         </dl>
+        <MetricViolinPlot :title="metricName(distributionMetric) + ' 样本分数分布'"
+          :caption="'每个小提琴展示单条运行的有限逐样本分数 · ' + (distribution.higher_better ? '越高越好' : '越低越好')"
+          :series="distributionSeries" :filename="'ivif-' + distributionMetric + '-violin.svg'" compact/>
         <div v-if="distribution.bins.length" class="histogram" role="img" :aria-label="metricName(distributionMetric) + ' 分数直方图'">
           <div v-for="(bin, index) in distribution.bins" :key="index" class="histogram-bin" :title="number(bin.start) + '–' + number(bin.end) + ' · ' + bin.count + ' 张'">
             <span :style="{ height: Math.max(4, bin.count / histogramMaximum * 100) + '%' }"></span>
@@ -326,7 +417,7 @@ async function downloadPackage() {
       <template v-else>
         <div class="table-scroll"><table><thead><tr><th>样本编号</th><th>条件</th><th>分数</th><th>状态</th><th>原因</th><th>HTML 证据</th></tr></thead>
           <tbody><tr v-for="sample in samples" :key="sample.sample_key" :class="{ 'is-selected': sample.sample_key === sampleKey }">
-            <td><button class="button text-button" @click="sampleKey = sample.sample_key">{{ sample.sample_id }} <ChevronRight :size="15"/></button></td>
+            <td><button class="button text-button" @click="selectEvidence(sample.sample_key)">{{ sample.sample_id }} <ChevronRight :size="15"/></button></td>
             <td>{{ sample.condition || '—' }}</td><td class="numeric">{{ number(sample.score) }}</td><td>{{ statusName[sample.status] || sample.status }}</td>
             <td class="wrap-cell">{{ sample.reason || '—' }}</td>
             <td><input type="checkbox" :aria-label="'在 HTML 中包含样本 ' + sample.sample_id + ' ' + sample.condition" :checked="!!reportKeys[sample.sample_key]"
@@ -337,7 +428,7 @@ async function downloadPackage() {
       </template>
     </section>
 
-    <section v-if="sampleKey" ref="evidenceSection" class="card evidence-card spaced anchor">
+    <section v-if="sampleKey && !taskFamily" ref="evidenceSection" class="card evidence-card spaced anchor">
       <div class="section-heading"><div class="section-icon"><Images :size="18"/></div><div><h2>样本证据<span v-if="evidence"> · {{ evidence.sample_id }}</span></h2><p v-if="evidence?.condition">{{ evidence.condition }}</p></div></div>
       <p v-if="evidenceError" class="notice error" role="alert">{{ evidenceError }}</p>
       <p v-else-if="evidenceLoading" class="muted">正在核对并读取资产…</p>

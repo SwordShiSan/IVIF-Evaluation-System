@@ -18,6 +18,7 @@ from evaluation.api import create_app
 from evaluation.comparison import compare
 from evaluation.run_inputs import Settings, file_digest
 from evaluation.run_store import RunStore, runs
+from evaluation.review import violin_density
 from evaluation.workbench import _render_report
 
 
@@ -174,6 +175,32 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(overlay.status_code, 200, overlay.json)
         self.assertEqual(Image.open(BytesIO(overlay.data)).size, (8, 6))
 
+    def test_task_result_package_contains_overlay_and_colorized_segmentation_masks(self):
+        detector_id = "f" * 32
+        self.publish_task("detection", detector_id)
+        detector_package = self.client.post(f"/api/runs/{detector_id}/package", json={"sample_keys": [KEY]})
+        self.assertEqual(detector_package.status_code, 200, detector_package.json)
+        with ZipFile(BytesIO(detector_package.data)) as archive:
+            index = json.loads(archive.read("evidence-index.json"))
+            assets = {item["kind"]: item for item in index[0]["assets"]}
+            self.assertIn("task-overlay", assets)
+            overlay = Image.open(BytesIO(archive.read(assets["task-overlay"]["path"])))
+            self.assertEqual(overlay.size, (8, 6))
+
+        segmentation_id = "1" * 32
+        self.publish_task("segmentation", segmentation_id)
+        segmentation_package = self.client.post(
+            f"/api/runs/{segmentation_id}/package", json={"sample_keys": [KEY]},
+        )
+        self.assertEqual(segmentation_package.status_code, 200, segmentation_package.json)
+        with ZipFile(BytesIO(segmentation_package.data)) as archive:
+            index = json.loads(archive.read("evidence-index.json"))
+            assets = {item["kind"]: item for item in index[0]["assets"]}
+            self.assertTrue({"task-overlay", "ground-truth-color", "prediction-color"}.issubset(assets))
+            for name in ("task-overlay", "ground-truth-color", "prediction-color"):
+                output = Image.open(BytesIO(archive.read(assets[name]["path"])))
+                self.assertEqual(output.size, (8, 6))
+
     def compare(self, ids):
         return self.client.post("/api/run-comparisons", json={
             "metric": "en", "runs": [{"source": source, "id": identifier} for source, identifier in ids],
@@ -215,6 +242,51 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(result["median"], 1.25)
         self.assertEqual(sum(item["count"] for item in result["bins"]), 1)
         self.assertEqual(result["best_samples"][0]["sample_key"], KEY)
+        self.assertEqual(result["density"], [])
+
+    def test_violin_density_is_bounded_and_handles_flat_or_single_value_inputs(self):
+        density = violin_density([0.0, 0.4, 0.7, 0.8, 1.0])
+        self.assertEqual(len(density), 81)
+        self.assertEqual(max(item["relative_density"] for item in density), 1.0)
+        self.assertTrue(all(0 <= item["relative_density"] <= 1 for item in density))
+        self.assertEqual(violin_density([1.0, 1.0, 1.0]), [])
+        self.assertEqual(violin_density([1.0]), [])
+
+    def test_task_samples_are_paginated_and_bound_to_the_frozen_task_results(self):
+        self.publish_task("detection", "e" * 32)
+        base = f"/api/runs/{'e' * 32}/task-samples"
+        page = self.client.get(base, query_string={"family": "detection", "limit": 1})
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual(page.json["family"], "detection")
+        self.assertEqual(page.json["total"], 1)
+        self.assertEqual(page.json["samples"][0]["sample_key"], KEY)
+        invalid = self.client.get(base, query_string={"family": "segmentation"})
+        self.assertEqual(invalid.status_code, 404)
+
+    def test_evidence_endpoint_selects_the_requested_family_for_a_multi_output_run(self):
+        run_id = "2" * 32
+        path = self.publish_task("detection", run_id)
+        prediction = path / "segmentation.png"
+        Image.fromarray(np.ones((6, 8), dtype="uint8")).save(prediction)
+        index_path = path / "artifacts.json"
+        index = json.loads(index_path.read_bytes())
+        index[KEY]["artifacts"]["segmentation_mask"] = {
+            "path": prediction.name, "sha256": file_digest(prediction),
+        }
+        index_path.write_text(json.dumps(index), encoding="utf-8")
+        task_path = path / "task-results.json"
+        results = json.loads(task_path.read_bytes())
+        results["segmentation"] = {"protocol": {"classes": ["object"]}, "samples": {
+            KEY: {"status": "ok", "prediction": prediction.name},
+        }}
+        task_path.write_text(json.dumps(results), encoding="utf-8")
+
+        base = f"/api/runs/{run_id}/evidence"
+        detection = self.client.get(base, query_string={"sample_key": KEY}).json
+        segmentation = self.client.get(base, query_string={"sample_key": KEY, "family": "segmentation"}).json
+        self.assertEqual(detection["task"], "detection")
+        self.assertEqual(segmentation["task"], "segmentation")
+        self.assertEqual(segmentation["assets"]["segmentation_mask"]["status"], "ok")
 
     def test_comparison_groups_only_equal_samples_and_finite_scores(self):
         result = self.compare([("main", RUN_A), ("previous", RUN_B)]).json

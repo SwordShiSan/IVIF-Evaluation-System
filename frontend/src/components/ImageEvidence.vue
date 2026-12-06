@@ -18,7 +18,11 @@ const opacity = ref(.50)
 let pointer: { id: number; x: number; y: number } | null = null
 const broken = ref<Record<string, boolean>>({})
 const source = (kind: string, extra: Record<string, string | number> = {}) =>
-  runApi(props.run, '/assets/' + kind, { sample_key: props.evidence.sample_key, ...extra })
+  runApi(props.run, '/assets/' + kind, {
+    sample_key: props.evidence.sample_key,
+    family: props.evidence.task || undefined,
+    ...extra,
+  })
 const has = (kind: string) => props.evidence.assets[kind]?.status === 'ok' && !broken.value[kind]
 const visibleMask = computed(() => mask.value !== 'none' && has(mask.value) ? mask.value : null)
 const visiblePredictions = computed(() => props.evidence.predictions

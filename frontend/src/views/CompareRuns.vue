@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, Download, GitCompareArrows, X } from 'lucide-vue-next'
-import { api, datasetsName, errorText, familyName, metricName, number, post, query, runPath, sourceName, statusName, taskName, weightName } from '../lib'
-import type { ComparedRun, Dataset, Metric, Run, RunPage } from '../lib'
+import MetricViolinPlot from '../components/MetricViolinPlot.vue'
+import type { ViolinSeries } from '../components/MetricViolinPlot.vue'
+import { api, datasetsName, errorText, familyName, metricName, number, post, query, runApi, runPath, sourceName, statusName, taskName, weightName } from '../lib'
+import type { ComparedRun, Dataset, Metric, Run, RunPage, ScoreDistribution } from '../lib'
 
 const rows = ref<Run[]>([])
 const selected = ref<Run[]>([])
@@ -16,6 +18,9 @@ const offset = ref(0)
 const more = ref(false)
 const metrics = ref<Metric[]>([])
 const result = ref<{ runs: ComparedRun[]; higher_better: boolean } | null>(null)
+const violinGroups = ref<{ key: string; label: string; series: ViolinSeries[] }[]>([])
+const violinLoading = ref(false)
+const violinError = ref('')
 const busy = ref(false)
 const loading = ref(true)
 const error = ref('')
@@ -51,7 +56,13 @@ watch([dataset, source, offset], async (_, __, cleanup) => {
   } catch (cause) { if (!controller.signal.aborted) loadError.value = errorText(cause) }
   finally { if (!controller.signal.aborted) loading.value = false }
 }, { immediate: true })
-watch(selectionKey, () => { result.value = null; error.value = '' }, { flush: 'sync' })
+watch(selectionKey, () => {
+  result.value = null
+  violinGroups.value = []
+  violinLoading.value = false
+  violinError.value = ''
+  error.value = ''
+}, { flush: 'sync' })
 
 function included(run: Run) { return selected.value.some(item => key(item) === key(run)) }
 function toggle(run: Run) {
@@ -67,9 +78,49 @@ async function compare() {
       metric: selectedMetric.value, condition: condition.value,
       runs: selected.value.map(({ id, source }) => ({ id, source })),
     }))
-    if (signature === selectionKey.value) result.value = data
+    if (signature === selectionKey.value) {
+      result.value = data
+      await loadViolinGroups(data, signature)
+    }
   } catch (cause) { if (signature === selectionKey.value) error.value = errorText(cause) }
   finally { busy.value = false }
+}
+async function loadViolinGroups(data: NonNullable<typeof result.value>, signature: string) {
+  const groups = new Map<string, ComparedRun[]>()
+  for (const row of data.runs) {
+    if (!row.row || !row.group || !row.rank) continue
+    groups.set(row.group, [...(groups.get(row.group) || []), row])
+  }
+  violinGroups.value = []
+  violinError.value = ''
+  if (!groups.size) return
+  violinLoading.value = true
+  try {
+    const charts = await Promise.all([...groups].map(async ([group, entries]) => {
+      const series = await Promise.all(entries.map(async row => {
+        const distribution = await api<ScoreDistribution>(runApi(row, '/distribution', {
+          metric: selectedMetric.value, condition: condition.value,
+        }))
+        return {
+          label: `${row.model_name} · ${row.id.slice(0, 6)}`,
+          sampleCount: distribution.finite_count,
+          min: distribution.min, q1: distribution.q1, median: distribution.median,
+          q3: distribution.q3, max: distribution.max, density: distribution.density,
+        }
+      }))
+      const first = entries[0]
+      return {
+        key: group,
+        label: `${datasetsName[first.dataset_id] || first.dataset_id} · ${first.scope}${condition.value ? ' · ' + condition.value : ''}`,
+        series,
+      }
+    }))
+    if (signature === selectionKey.value) violinGroups.value = charts
+  } catch (cause) {
+    if (signature === selectionKey.value) violinError.value = errorText(cause)
+  } finally {
+    if (signature === selectionKey.value) violinLoading.value = false
+  }
 }
 function downloadCsv() {
   if (!result.value) return
@@ -136,5 +187,18 @@ function downloadCsv() {
         <td class="wrap-cell"><span v-if="row.reason">{{ row.reason }}</span><small v-for="item in row.comparisons" :key="key(item)">{{ item.id.slice(0, 8) }} · {{ item.reason }}</small></td>
       </tr></tbody>
     </table></div>
+  </section>
+  <section v-if="result" class="card spaced violin-comparison">
+    <div class="section-heading"><div><h2>指标分布对比</h2><p>仅对完全兼容的运行组绘制；每个小提琴对应一种方法的逐样本得分。</p></div></div>
+    <p v-if="violinLoading" class="muted" role="status">正在读取兼容运行的逐样本分布…</p>
+    <p v-else-if="violinError" class="notice error" role="alert">分布图读取失败：{{ violinError }}</p>
+    <template v-else-if="violinGroups.length">
+      <div v-for="group in violinGroups" :key="group.key" class="violin-comparison-group">
+        <MetricViolinPlot :title="metricName(selectedMetric) + ' · ' + group.label"
+          :caption="(result.higher_better ? '分数越高越好' : '分数越低越好') + ' · 箱体表示 Q1–Q3，横线表示中位数。'"
+          :series="group.series" :filename="'ivif-' + selectedMetric + '-' + group.key + '-violin.svg'"/>
+      </div>
+    </template>
+    <p v-else class="empty-state">所选运行没有至少两条完整且协议兼容的结果，无法绘制方法间小提琴图。可在单次运行详情查看该指标自身的分布。</p>
   </section>
 </template>

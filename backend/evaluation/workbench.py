@@ -50,22 +50,25 @@ def _sample_keys(data):
 def _report_figures(active, keys):
     figures = []
     for key in keys:
-        sample, detail = active.sample(key), active.evidence(key)
-        images = []
-        for kind, title in (("infrared", "红外"), ("visible", "可见光"), ("fused_image", "融合"),
-                            ("label", "真值掩码"), ("segmentation_mask", "预测掩码")):
-            if kind == "label" and detail["task"] != "segmentation":
-                continue
-            item = detail["assets"].get(kind)
-            if item:
-                source, error = None, item.get("error")
-                if item["status"] == "ok":
-                    try:
-                        source = report_image(active, sample, detail, kind)
-                    except ReviewError as failure:
-                        error = str(failure)
-                images.append({"title": title, "src": source, "error": error})
-        figures.append((detail, images))
+        sample = active.sample(key)
+        task_families = list(active.task())
+        for family in task_families or [None]:
+            detail = active.evidence(key, family)
+            images = []
+            for kind, title in (("infrared", "红外"), ("visible", "可见光"), ("fused_image", "融合"),
+                                ("label", "真值掩码"), ("segmentation_mask", "预测掩码")):
+                if kind == "label" and detail["task"] != "segmentation":
+                    continue
+                item = detail["assets"].get(kind)
+                if item:
+                    source, error = None, item.get("error")
+                    if item["status"] == "ok":
+                        try:
+                            source = report_image(active, sample, detail, kind)
+                        except ReviewError as failure:
+                            error = str(failure)
+                    images.append({"title": title, "src": source, "error": error})
+            figures.append((detail, images))
     return figures
 
 
@@ -74,6 +77,47 @@ def _render_report(active, keys):
     if len(html) > 24 * 1024 * 1024:
         raise ReviewError("report_large", "报告体积超限，请减少所选样本", 413)
     return html
+
+
+def task_overlay_bytes(active, sample, detail=None):
+    """Render an original-size task visualization from frozen run assets."""
+    detail = detail or active.evidence(sample["sample_key"])
+    protocol = active.snapshot.get("task_protocol") or {}
+    try:
+        if detail["task"] == "detection":
+            image = Image.open(BytesIO(active.asset(sample, "fused_image"))).convert("RGB")
+            draw = ImageDraw.Draw(image)
+            width = max(2, image.width // 500)
+            for box in detail["targets"]:
+                draw.rectangle(tuple(box["xyxy"]), outline="#23c58b", width=width)
+            for box in detail["predictions"]:
+                coordinates = tuple(box["xyxy"])
+                draw.rectangle(coordinates, outline="#ff655b", width=width)
+                score = box.get("score")
+                label = protocol["classes"][box["class_id"]]
+                draw.text((coordinates[0], coordinates[1]),
+                          f"{label} {score:.3f}" if score is not None else label, fill="#ff655b")
+        elif detail["task"] == "segmentation":
+            base = Image.open(BytesIO(active.asset(sample, "fused_image"))).convert("RGBA")
+            colored = Image.open(BytesIO(image_bytes(
+                active.asset(sample, "segmentation_mask"), palette=class_palette(protocol),
+                ignore=protocol.get("ignore_ids", ()),
+            ))).convert("RGBA")
+            if base.size != colored.size:
+                raise ReviewError("overlay_invalid", "分割掩码与融合图尺寸不匹配", 422)
+            alpha = colored.getchannel("A").point(lambda value: round(value * 112 / 255))
+            colored.putalpha(alpha)
+            image = Image.alpha_composite(base, colored).convert("RGB")
+        else:
+            raise ReviewError("overlay_unavailable", "该运行没有检测或分割预测", 404)
+        output = BytesIO()
+        image.save(output, format="PNG", optimize=True)
+        return output.getvalue()
+    except ReviewError:
+        raise
+    except (KeyError, OSError, ValueError, TypeError, UnidentifiedImageError,
+            Image.DecompressionBombError) as error:
+        raise ReviewError("overlay_invalid", "无法生成任务可视化图", 422) from error
 
 
 def workbench_blueprint(settings, history):
@@ -177,6 +221,12 @@ def workbench_blueprint(settings, history):
         rows = [row for row in active.csv_rows("samples") if all(row[key] == value for key, value in filters)]
         return jsonify(samples=rows[offset:offset + limit], total=len(rows))
 
+    @routes.get("/api/runs/<run_id>/task-samples")
+    def task_samples(run_id):
+        limit, offset = _page()
+        family = request.args.get("family", "")
+        return jsonify(review(run_id).task_samples(family, offset, limit))
+
     @routes.get("/api/runs/<run_id>/distribution")
     def distribution(run_id):
         active = review(run_id)
@@ -196,7 +246,8 @@ def workbench_blueprint(settings, history):
 
     @routes.get("/api/runs/<run_id>/evidence")
     def evidence(run_id):
-        return jsonify(review(run_id).evidence(request.args.get("sample_key", "")))
+        family = request.args.get("family")
+        return jsonify(review(run_id).evidence(request.args.get("sample_key", ""), family))
 
     @routes.get("/api/runs/<run_id>/assets/<kind>")
     def asset(run_id, kind):
@@ -239,42 +290,9 @@ def workbench_blueprint(settings, history):
     def overlay(run_id):
         active = review(run_id)
         sample = active.sample(request.args.get("sample_key", ""))
-        detail = active.evidence(sample["sample_key"])
-        protocol = active.snapshot.get("task_protocol") or {}
-        if detail["task"] == "detection":
-            try:
-                fused = Image.open(BytesIO(active.asset(sample, "fused_image"))).convert("RGB")
-                draw = ImageDraw.Draw(fused)
-                for box in active.boxes(active.asset(sample, "label"), sample, predictions=False):
-                    draw.rectangle(tuple(box["xyxy"]), outline="#23c58b", width=max(2, fused.width // 500))
-                for box in active.boxes(active.asset(sample, "detections"), sample, predictions=True):
-                    coordinates = tuple(box["xyxy"])
-                    draw.rectangle(coordinates, outline="#ff655b", width=max(2, fused.width // 500))
-                    score = box.get("score")
-                    draw.text((coordinates[0], coordinates[1]),
-                              f"{protocol['classes'][box['class_id']]} {score:.3f}", fill="#ff655b")
-                output = BytesIO()
-                fused.save(output, format="PNG")
-            except (KeyError, OSError, UnidentifiedImageError, Image.DecompressionBombError) as error:
-                raise ReviewError("overlay_invalid", "无法生成检测框叠加图", 422) from error
-        elif detail["task"] == "segmentation":
-            base = Image.open(BytesIO(active.asset(sample, "fused_image"))).convert("RGBA")
-            colored = Image.open(BytesIO(image_bytes(
-                active.asset(sample, "segmentation_mask"), palette=class_palette(protocol),
-                ignore=protocol.get("ignore_ids", ()),
-            ))).convert("RGBA")
-            alpha = colored.getchannel("A").point(lambda value: round(value * 112 / 255))
-            colored.putalpha(alpha)
-            try:
-                result = Image.alpha_composite(base, colored).convert("RGB")
-                output = BytesIO()
-                result.save(output, format="PNG")
-            except (OSError, ValueError) as error:
-                raise ReviewError("overlay_invalid", "无法生成分割叠加图", 422) from error
-        else:
-            raise ReviewError("overlay_unavailable", "该运行没有检测或分割预测", 404)
+        detail = active.evidence(sample["sample_key"], request.args.get("family"))
         sample_hash = sha256(sample["sample_key"].encode("utf-8")).hexdigest()[:12]
-        response = send_file(BytesIO(output.getvalue()), mimetype="image/png", max_age=0,
+        response = send_file(BytesIO(task_overlay_bytes(active, sample, detail)), mimetype="image/png", max_age=0,
                              as_attachment=True, download_name=f"{run_id}-{sample_hash}-overlay.png")
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Cache-Control"] = "no-store"
@@ -337,11 +355,13 @@ def workbench_blueprint(settings, history):
         for key in keys:
             sample = active.sample(key)
             digest_dir = sha256(key.encode("utf-8")).hexdigest()[:16]
-            detail = active.evidence(key)
+            task_families = list(active.task())
+            task_details = [active.evidence(key, family) for family in task_families]
+            details = task_details or [active.evidence(key)]
             entry = {"sample_key": key, "sample_id": sample["sample_id"],
-                     "condition": sample.get("condition"), "assets": []}
+                     "condition": sample.get("condition"), "tasks": task_families, "assets": []}
             for kind in ("infrared", "visible", "fused_image", "label", "detections", "segmentation_mask"):
-                if detail["assets"].get(kind, {}).get("status") != "ok":
+                if not any(detail["assets"].get(kind, {}).get("status") == "ok" for detail in details):
                     continue
                 raw = active.asset(sample, kind)
                 if kind == "detections":
@@ -365,6 +385,29 @@ def workbench_blueprint(settings, history):
                     add_file(box_path, box_bytes)
                     entry["assets"].append({"kind": "ground-truth-pixel-xyxy", "path": box_path,
                                             "bytes": len(box_bytes), "sha256": sha256(box_bytes).hexdigest()})
+            for detail in task_details:
+                required = (("fused_image", "detections") if detail["task"] == "detection" else
+                            ("fused_image", "segmentation_mask") if detail["task"] == "segmentation" else ())
+                if not required or not all(detail["assets"].get(kind, {}).get("status") == "ok" for kind in required):
+                    continue
+                visualization = task_overlay_bytes(active, sample, detail)
+                visual_kind = "task-overlay" if len(task_details) == 1 else f"{detail['task']}-overlay"
+                visual_path = f"evidence/{digest_dir}/{visual_kind}.png"
+                add_file(visual_path, visualization)
+                entry["assets"].append({"kind": visual_kind, "path": visual_path,
+                                        "bytes": len(visualization), "sha256": sha256(visualization).hexdigest()})
+                if detail["task"] == "segmentation":
+                    palette = class_palette(active.snapshot["task_protocol"])
+                    ignore = active.snapshot["task_protocol"].get("ignore_ids", ())
+                    for kind, filename in (("label", "ground-truth-color.png"),
+                                           ("segmentation_mask", "prediction-color.png")):
+                        if detail["assets"].get(kind, {}).get("status") != "ok":
+                            continue
+                        colorized = image_bytes(active.asset(sample, kind), palette=palette, ignore=ignore)
+                        color_path = f"evidence/{digest_dir}/{filename}"
+                        add_file(color_path, colorized)
+                        entry["assets"].append({"kind": filename[:-4], "path": color_path,
+                                                "bytes": len(colorized), "sha256": sha256(colorized).hexdigest()})
             evidence_index.append(entry)
         add_file("evidence-index.json", json.dumps(evidence_index, ensure_ascii=False,
                                                      allow_nan=False, indent=2).encode("utf-8"))
@@ -372,7 +415,7 @@ def workbench_blueprint(settings, history):
                   f"- 运行：`{active.info['id']}`\n- 数据集：`{active.info['dataset_id']}` / `{active.info['scope']}`\n"
                   f"- 模型：{active.info['model_name']}\n- 计划样本：{active.info['planned_count']}\n"
                   f"- 证据图像：{len(evidence_index)} 个已选样本\n\n"
-                  "完整逐图结果和任务表位于 `csv/`；`report.html` 可离线打开。原始证据位于 `evidence/`，"
+                  "完整逐图结果和任务表位于 `csv/`；`report.html` 可离线打开。原始证据和所选样本任务可视化位于 `evidence/`，"
                   "映射见 `evidence-index.json`。`manifest.json` 校验归档成员的 SHA-256 和字节数。\n")
         add_file("README.md", readme)
         manifest = {"schema_version": 1, "run_id": active.info["id"], "files": [

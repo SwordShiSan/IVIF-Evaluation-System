@@ -106,8 +106,15 @@ export interface ScoreDistribution {
   q3: number | null
   max: number | null
   bins: { start: number; end: number; count: number }[]
+  density: { score: number; relative_density: number }[]
   best_samples: { sample_key: string; sample_id: string; score: number; condition: string }[]
   worst_samples: { sample_key: string; sample_id: string; score: number; condition: string }[]
+}
+
+export interface TaskSamples {
+  family: 'detection' | 'segmentation'
+  samples: { sample_key: string; sample_id: string; condition: string | null; status: string }[]
+  total: number
 }
 
 export interface PrecisionRecallCurve {
