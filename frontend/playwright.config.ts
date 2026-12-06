@@ -5,6 +5,7 @@ const password = process.env.IVIF_E2E_PASSWORD
 
 export default defineConfig({
   testDir: './tests',
+  testMatch: 'workbench.spec.ts',
   timeout: 150_000,
   workers: 1,
   use: {

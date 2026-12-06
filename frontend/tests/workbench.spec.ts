@@ -3,12 +3,12 @@ import { readFile, mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const nativeFmb = '42e61557732c40e8b9a4328b1930e7b1'
-const cascadeFmb = '63e6a646a72e46deaf749577021d2297'
-const cascadeMsrs = '1a08eb7a2280441e9f0247d12d4d67ea'
-const cascadeM3fd = '4f20281ad9e041c28712c0685a9f891e'
-const selectedM3fd = '04bae4a924c445c1aa8c9c2adf37115e'
-const archivedDdl = 'bd6bb4d35d8040c89883f35fc1a7ee3c'
+const nativeFmb = '5667ef5435c14a8a975f35c1b19fd6c0'
+const cascadeFmb = '308e9f01473f46cbb1164cd2d64abb3c'
+const cascadeMsrs = 'd56f840a7b704bb18083f6e1a1c0adcb'
+const cascadeM3fd = 'b62ccd0d1a7245c8a0aeeadebe0ef0ee'
+const comparableFmb = ['3c571b96bc264a1499482b3e6d0f518a', 'c13dbe273f1d4d9da27a183f49395142']
+const archivedDdl = '96ffee146b574a3490c1bc37b04b3996'
 
 test('registers, preflights, submits and verifies a real CPU cascade', async ({ page }) => {
   await page.goto('/new')
@@ -23,7 +23,7 @@ test('registers, preflights, submits and verifies a real CPU cascade', async ({ 
   const find = page.getByLabel('搜索样本编号')
   for (const sample of ['00048', '00736']) {
     await find.fill(sample)
-    await page.getByRole('checkbox', { name: sample, exact: true }).check()
+    await page.getByRole('checkbox', { name: `选择样本 ${sample}`, exact: true }).check()
   }
   await page.getByText('指标与随机种子', { exact: true }).click()
   await page.getByRole('checkbox', { name: '自动选择可评测指标' }).uncheck()
@@ -90,18 +90,18 @@ test('reads archives, toggles evidence and exports an offline report', async ({ 
   const sameStem = catalog.samples.filter((sample: { sample_id: string }) => sample.sample_id === '010167')
   expect(sameStem.length).toBeGreaterThan(1)
   expect(new Set(sameStem.map((sample: { sample_key: string }) => sample.sample_key)).size).toBe(sameStem.length)
-  await page.goto('/runs/phase-2/' + archivedDdl)
+  await page.goto('/runs/main/' + archivedDdl)
   await page.getByLabel('退化条件').selectOption('llsn')
   await page.getByRole('button', { name: '查看 NIQE 样本' }).click()
   await expect(page.getByRole('button', { name: '010167', exact: true })).toBeVisible()
   await expect(page.getByRole('button', { name: '010189', exact: true })).toBeVisible()
 
-  await page.goto('/runs/phase-3/' + nativeFmb)
+  await page.goto('/runs/main/' + nativeFmb)
   await expect(page.getByText('原生输出', { exact: true })).toBeVisible()
   await page.getByRole('button', { name: '语义分割', exact: true }).click()
   await expect(page.getByText('排除类别 Bicycle', { exact: false })).toBeVisible()
 
-  await page.goto('/runs/phase-4/' + cascadeM3fd)
+  await page.goto('/runs/main/' + cascadeM3fd)
   await page.getByRole('button', { name: '目标检测', exact: true }).click()
   await page.getByRole('button', { name: '查看 mAP@0.50 样本' }).click()
   await page.getByRole('button', { name: '00048', exact: true }).click()
@@ -116,13 +116,13 @@ test('reads archives, toggles evidence and exports an offline report', async ({ 
   await page.getByRole('checkbox', { name: '标记 TP / FP / FN' }).check()
   await expect(page.locator('.box span').first()).toBeVisible()
 
-  await page.goto('/runs/phase-4/' + cascadeMsrs)
+  await page.goto('/runs/main/' + cascadeMsrs)
   await page.getByRole('button', { name: '语义分割', exact: true }).click()
   await expect(page.locator('tbody').nth(1).getByRole('row')).toHaveCount(9)
 
-  await page.goto('/runs/phase-4/' + cascadeFmb)
+  await page.goto('/runs/main/' + cascadeFmb)
   await page.getByRole('button', { name: '语义分割', exact: true }).click()
-  await expect(page.getByRole('cell', { name: '0.520678', exact: true })).toBeVisible()
+  await expect(page.getByRole('cell', { name: '0.476077', exact: true })).toBeVisible()
   await page.getByRole('button', { name: '查看 mIoU 样本' }).click()
   await page.getByRole('button', { name: '00043', exact: true }).click()
   await expect(page.getByRole('heading', { name: '样本证据 · 00043' })).toBeVisible()
@@ -130,9 +130,9 @@ test('reads archives, toggles evidence and exports an offline report', async ({ 
   await expect(page.getByAltText('真值掩码')).toBeVisible()
   await page.getByRole('checkbox', { name: /在 HTML 中包含样本 00043/ }).check()
   const frozen = '/api/runs/' + cascadeFmb
-  const summary = await (await page.request.get(frozen + '/summary?source=phase-4')).json()
-  const config = await (await page.request.get(frozen + '/snapshot?source=phase-4')).json()
-  const csv = await (await page.request.get(frozen + '/csv/summary?source=phase-4')).text()
+  const summary = await (await page.request.get(frozen + '/summary?source=main')).json()
+  const config = await (await page.request.get(frozen + '/snapshot?source=main')).json()
+  const csv = await (await page.request.get(frozen + '/csv/summary?source=main')).text()
   const table = csv.trimEnd().split(/\r?\n/).map(row => row.split(','))
   const [header, ...rows] = table
   for (const [index, row] of rows.entries()) {
@@ -154,7 +154,7 @@ test('reads archives, toggles evidence and exports an offline report', async ({ 
   const output = join(directory, 'fmb-offline-report.html')
   await archive.saveAs(output)
   const raw = await readFile(output, 'utf8')
-  expect(raw).toContain('0.520677663295628')
+  expect(raw).toContain('0.4760774650775831')
   expect(raw).toContain('960000')
   expect(raw.match(/src="data:image\/png;base64,/g)).toHaveLength(5)
   await context.setOffline(true)
@@ -176,15 +176,15 @@ test('reads archives, toggles evidence and exports an offline report', async ({ 
 
 test('ranks compatible runs and keeps navigation usable on a narrow screen', async ({ page }) => {
   await page.goto('/compare')
-  await page.getByLabel('数据集', { exact: true }).selectOption('m3fd')
-  for (const id of [cascadeM3fd, selectedM3fd]) {
+  await page.getByLabel('数据集', { exact: true }).selectOption('fmb')
+  for (const id of comparableFmb) {
     await page.locator('.run-option').filter({ hasText: id.slice(0, 8) }).getByRole('checkbox').check()
   }
-  await page.getByLabel('指标', { exact: true }).selectOption('map50')
+  await page.getByLabel('指标', { exact: true }).selectOption('en')
   await page.getByRole('button', { name: '比较 2 项运行' }).click()
   await expect(page.getByText('第 1 名', { exact: true })).toHaveCount(2)
   const comparison = await (await page.request.post('/api/run-comparisons', { data: {
-    metric: 'miou', runs: [{ id: nativeFmb, source: 'phase-3' }, { id: cascadeFmb, source: 'phase-4' }],
+    metric: 'miou', runs: [{ id: nativeFmb, source: 'main' }, { id: cascadeFmb, source: 'main' }],
   } })).json()
   expect(comparison.runs.map((run: { rank: number | null }) => run.rank)).toEqual([null, null])
   expect(comparison.runs[0].comparisons[0].reason).toContain('原生与级联')

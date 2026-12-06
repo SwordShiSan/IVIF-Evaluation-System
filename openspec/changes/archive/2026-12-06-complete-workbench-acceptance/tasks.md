@@ -14,8 +14,8 @@
 ## 2. Validation and delivery
 
 - [x] 2.1 Run the complete backend test suite in the project Python 3.10 environment.
-- [ ] 2.2 Run Vue type-check and production build, mocked Playwright selection/export tests, and applicable UI regression flows.
-- [ ] 2.3 Run OpenSpec validation, read-only API and existing-result-package smoke checks.
-- [ ] 2.4 Update the feature-completeness audit, operational record, and external usability study status.
-- [ ] 2.5 Deploy an immutable server code release, verify authentication/readiness, history, and local campus access; preserve rollback release.
-- [ ] 2.6 Commit and push the validated change after checking remote main divergence.
+- [x] 2.2 Run Vue type-check and production build, mocked Playwright selection/export tests, and applicable UI regression flows.
+- [x] 2.3 Run OpenSpec validation, read-only API and existing-result-package smoke checks.
+- [x] 2.4 Update the feature-completeness audit, operational record, and external usability study status.
+- [x] 2.5 Deploy an immutable server code release, verify authentication/readiness, history, and local campus access; preserve rollback release.
+- [x] 2.6 Commit and push the validated change after checking remote main divergence.

@@ -1,4 +1,4 @@
-## MODIFIED Requirements
+## ADDED Requirements
 
 ### Requirement: Preserve frozen run purpose and phase progress
 Each submitted evaluation SHALL freeze its purpose in the run snapshot, and the run store SHALL expose lease-fenced phase progress without changing its frozen model, samples, metric protocol, or device.
