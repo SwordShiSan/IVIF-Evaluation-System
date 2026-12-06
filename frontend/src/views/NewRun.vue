@@ -5,12 +5,15 @@ import { ArrowRight, CheckCircle2, ChevronDown, Database, FileCheck2, Layers3, L
 import { ApiError, api, datasetsName, errorText, familyName, metricName, post, query, runPath, taskName, weightName } from '../lib'
 import type { Dataset, Metric, Model, Preview, RunPage, SampleRef } from '../lib'
 
+type GpuTelemetry = { scope: string; captured_at: string; devices: { device: string; memory_used_mb: number | null; memory_total_mb: number | null; utilization_percent: number | null }[]; issue: string | null }
+
 const router = useRouter()
 const datasets = ref<Dataset[]>([])
 const registry = ref<Model[]>([])
 const metrics = ref<Metric[]>([])
 const recent = ref<RunPage['runs']>([])
 const devices = ref<{ device: string; name: string }[]>([{ device: 'cpu', name: 'CPU' }])
+const gpuTelemetry = ref<GpuTelemetry | null>(null)
 const gpuIssue = ref('')
 const form = reactive({ model_id: '', dataset_id: '', scope: '', condition: '', device: 'cpu', task_mode: 'auto', downstream_model_id: '', seed: 0 })
 const selection = ref<Record<string, string>>({})
@@ -45,6 +48,7 @@ const needsCondition = computed(() => !!scope.value?.conditions && !form.conditi
 const stage = computed(() => preview.value ? 3 : form.model_id && form.dataset_id ? 2 : 1)
 const payload = computed(() => ({
   model_id: form.model_id, dataset_id: form.dataset_id, scope: form.scope,
+  purpose: 'evaluation',
   condition: form.condition || undefined,
   device: form.device.trim(), task_mode: supportsTask.value ? form.task_mode : 'auto',
   downstream_model_id: form.task_mode !== 'native' ? form.downstream_model_id || undefined : undefined,
@@ -66,10 +70,11 @@ async function initialize() {
     registry.value = models.models
     recent.value = runHistory.runs
     form.dataset_id = catalog.datasets[0]?.dataset_id || ''
-    void api<{ devices: { device: string; name: string }[]; gpu_issue: string | null }>('/api/devices')
+    void api<{ devices: { device: string; name: string }[]; gpu_issue: string | null; gpu_telemetry?: GpuTelemetry }>('/api/devices')
       .then(runtime => {
       devices.value = runtime.devices
       gpuIssue.value = runtime.gpu_issue || ''
+      gpuTelemetry.value = runtime.gpu_telemetry || null
       })
       .catch(() => { gpuIssue.value = '无法读取服务器设备清单；请先使用 CPU。' })
   } catch (cause) { error.value = errorText(cause) }
@@ -282,6 +287,13 @@ async function submit() {
             <option v-for="item in downstream" :key="item.model_id" :value="item.model_id">{{ item.name }} · {{ item.weight_sha256?.slice(0, 8) }}</option>
           </select></label>
         </div>
+        <p v-if="form.device !== 'cpu' && gpuTelemetry" class="muted small">
+          服务器共享状态 · {{ gpuTelemetry.devices.find(item => item.device === form.device)?.memory_used_mb ?? '—' }} /
+          {{ gpuTelemetry.devices.find(item => item.device === form.device)?.memory_total_mb ?? '—' }} MiB ·
+          利用率 {{ gpuTelemetry.devices.find(item => item.device === form.device)?.utilization_percent ?? '—' }}% ·
+          采集 {{ new Date(gpuTelemetry.captured_at).toLocaleTimeString('zh-CN') }}
+          <span v-if="gpuTelemetry.issue"> · {{ gpuTelemetry.issue }}</span>
+        </p>
         <p v-if="gpuIssue" class="muted small">{{ gpuIssue }} CPU 评测仍可正常提交。</p>
         <details class="advanced"><summary><ChevronDown :size="16"/> 指标与随机种子</summary>
           <label class="seed">随机种子<input type="number" min="0" :max="Number.MAX_SAFE_INTEGER" v-model.number="form.seed"></label>

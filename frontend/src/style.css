@@ -249,6 +249,27 @@ td small { display: block; color: var(--muted); margin-top: 3px; }
 .run-option small { display: block; color: var(--muted); margin-top: 3px; font-weight: 500; overflow-wrap: anywhere; }
 .compare-config label { margin-top: 12px; }
 .direction { display: inline-flex; align-items: center; gap: 5px; }
+.phase-progress { display: flex; align-items: center; gap: 10px; max-width: 540px; margin: 10px 0; }
+.phase-progress progress { width: min(100%, 380px); height: 8px; accent-color: var(--accent); }
+.phase-progress small { color: var(--muted); white-space: nowrap; }
+.distribution-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(115px, 1fr)); gap: 9px; margin: 14px 0; }
+.distribution-stats > div { border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+.distribution-stats dt { color: var(--muted); font-size: 11px; }
+.distribution-stats dd { margin: 4px 0 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.histogram { height: 178px; display: flex; align-items: end; gap: 5px; padding: 10px 8px 22px; border-bottom: 1px solid var(--line); }
+.histogram-bin { flex: 1; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: end; position: relative; }
+.histogram-bin span { display: block; width: min(100%, 42px); min-height: 3px; border-radius: 4px 4px 0 0; background: #4581cb; }
+.histogram-bin small { position: absolute; bottom: -18px; color: var(--muted); font-size: 10px; }
+.distribution-extremes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 15px; }
+.distribution-extremes h3 { margin: 0 0 6px; font-size: 13px; }
+.distribution-extremes .button { display: flex; width: 100%; justify-content: flex-start; }
+.pr-curve-panel { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 15px; }
+.pr-chart { display: block; width: min(100%, 560px); height: auto; margin: 8px auto; overflow: visible; }
+.pr-grid { fill: none; stroke: #d8e0e9; stroke-width: .6; }
+.pr-line { fill: none; stroke: #2f75ba; stroke-width: 1.3; vector-effect: non-scaling-stroke; }
+.pr-chart text { font-size: 3px; fill: #65748a; }
+.confidence-filter { min-width: 140px; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.confidence-filter input { max-width: 150px; }
 
 @media (max-width: 1060px) {
   .shell { grid-template-columns: 188px minmax(0, 1fr); }
@@ -271,6 +292,7 @@ td small { display: block; color: var(--muted); margin-top: 3px; }
   .card { padding: 16px; }
   .table-card { padding: 0; }
   .viewer-panels { grid-template-columns: minmax(0, 1fr); }
+  .distribution-extremes { grid-template-columns: minmax(0, 1fr); }
   .viewer-panels figure { max-width: 520px; }
   .stat { padding: 11px; }
   .history-table :is(th, td) { padding-inline: 10px; }

@@ -64,6 +64,11 @@ class DetectionTests(unittest.TestCase):
         self.assertAlmostEqual(summary["map50_95"], 0.74625)
         self.assertIsNone(summary["class_rows"][1]["ap50"])
         self.assertEqual(summary["class_rows"][1]["fp"], 1)
+        curve = [row for row in summary["pr_curves"] if row["class_id"] == 0 and row["iou_threshold"] == 0.5]
+        self.assertEqual([row["rank"] for row in curve], [1, 2])
+        self.assertEqual([row["recall"] for row in curve], [1.0, 1.0])
+        self.assertEqual([row["precision"] for row in curve], [1.0, 0.5])
+        self.assertAlmostEqual(curve[0]["score"], 0.9)
 
     def test_aggregate_ap_ranks_predictions_across_images(self):
         box = [0, 0, 10, 10]

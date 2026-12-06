@@ -4,7 +4,7 @@ import { useRoute } from 'vue-router'
 import { Activity, ArrowLeft, ChevronRight, Download, FileJson, FileText, Images, Layers3 } from 'lucide-vue-next'
 import ImageEvidence from '../components/ImageEvidence.vue'
 import { api, datasetsName, date, errorText, familyName, metricName, number, post, runApi, send, sourceName, statusName, taskName, weightName } from '../lib'
-import type { Evidence, Family, MetricRow, Run, SampleScore, Summary } from '../lib'
+import type { Evidence, Family, MetricRow, PrecisionRecallCurve, Run, SampleScore, ScoreDistribution, Summary } from '../lib'
 
 const route = useRoute()
 const reference = computed(() => ({ source: String(route.params.source), id: String(route.params.id) }))
@@ -29,6 +29,14 @@ const reportKeys = ref<Record<string, string>>({})
 const reportBusy = ref(false)
 const packageBusy = ref(false)
 const reportError = ref('')
+const distributionMetric = ref('')
+const distribution = ref<ScoreDistribution | null>(null)
+const distributionLoading = ref(false)
+const distributionError = ref('')
+const prClassId = ref(0)
+const prCurve = ref<PrecisionRecallCurve | null>(null)
+const prCurveError = ref('')
+const gpuTelemetry = ref<{ scope: string; captured_at: string; devices: { device: string; memory_used_mb: number | null; memory_total_mb: number | null; utilization_percent: number | null }[]; issue: string | null } | null>(null)
 const sampleSection = ref<HTMLElement | null>(null)
 const evidenceSection = ref<HTMLElement | null>(null)
 const running = computed(() => info.value?.status === 'QUEUED' || info.value?.status === 'RUNNING')
@@ -38,6 +46,9 @@ const activeRows = computed(() => summary.value?.rows.filter(row => row.family =
   && row.condition === condition.value) || [])
 const taskResult = computed(() => summary.value?.tasks[activeFamily.value])
 const confusionMaximum = computed(() => Math.max(0, ...(taskResult.value?.confusion_matrix?.flat() || [])))
+const histogramMaximum = computed(() => Math.max(1, ...(distribution.value?.bins.map(item => item.count) || [])))
+const prPolyline = computed(() => (prCurve.value?.points || [])
+  .map(point => (point.recall * 100).toFixed(2) + ',' + (100 - point.precision * 100).toFixed(2)).join(' '))
 const reportCount = computed(() => Object.keys(reportKeys.value).length)
 const packageButtonText = computed(() => packageBusy.value ? '正在打包…'
   : reportCount.value ? `完整结果 ZIP · ${reportCount.value} 张证据` : '完整结果 ZIP')
@@ -47,7 +58,8 @@ const completedCount = computed(() => {
 })
 const csvNames: Record<string, string> = {
   'summary.csv': '汇总 CSV', 'samples.csv': '逐样本 CSV', 'classes.csv': '逐类 CSV',
-  'detection-matches.csv': '检测匹配 CSV', 'confusion-matrix.csv': '混淆矩阵 CSV',
+  'detection-matches.csv': '检测匹配 CSV', 'pr-curves.csv': '检测 PR 曲线 CSV',
+  'confusion-matrix.csv': '混淆矩阵 CSV',
 }
 const classColumns = computed(() => activeFamily.value === 'detection'
   ? [['class_id', 'ID'], ['class_name', '类别'], ['target_count', '真值'], ['prediction_count', '预测'],
@@ -62,10 +74,15 @@ const confusionCellStyle = (value: number) => ({
 watch([reference, loadRevision], async ([run], __, cleanup) => {
   const controller = new AbortController()
   let timer: ReturnType<typeof setTimeout> | undefined
-  cleanup(() => { controller.abort(); clearTimeout(timer) })
+  let telemetryTimer: ReturnType<typeof setInterval> | undefined
+  cleanup(() => { controller.abort(); clearTimeout(timer); clearInterval(telemetryTimer) })
   info.value = null
   summary.value = null
   reportKeys.value = {}
+  distribution.value = null
+  distributionMetric.value = ''
+  prCurve.value = null
+  gpuTelemetry.value = null
   metric.value = ''
   sampleKey.value = ''
   condition.value = ''
@@ -76,6 +93,14 @@ watch([reference, loadRevision], async ([run], __, cleanup) => {
       const status = await api<Run>(runApi(run), { signal: controller.signal })
       info.value = status
       if (status.status === 'QUEUED' || status.status === 'RUNNING') {
+        if (!telemetryTimer && status.device !== 'cpu') {
+          const refreshTelemetry = async () => {
+            try { gpuTelemetry.value = (await api<{ gpu_telemetry: typeof gpuTelemetry.value }>('/api/devices')).gpu_telemetry }
+            catch { gpuTelemetry.value = null }
+          }
+          void refreshTelemetry()
+          telemetryTimer = setInterval(refreshTelemetry, 15000)
+        }
         timer = setTimeout(update, 1800)
       } else if (status.result?.csv?.includes('summary.csv')) {
         summary.value = await api<Summary>(runApi(run, '/summary'), { signal: controller.signal })
@@ -85,6 +110,34 @@ watch([reference, loadRevision], async ([run], __, cleanup) => {
   }
   await update()
 }, { immediate: true })
+
+watch([distributionMetric, condition, summary], async ([metricId, selectedCondition], __, cleanup) => {
+  distribution.value = null
+  distributionError.value = ''
+  if (!summary.value || !metricId) { distributionLoading.value = false; return }
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  distributionLoading.value = true
+  try {
+    distribution.value = await api<ScoreDistribution>(runApi(reference.value, '/distribution', {
+      metric: metricId, condition: selectedCondition,
+    }), { signal: controller.signal })
+  } catch (cause) { if (!controller.signal.aborted) distributionError.value = errorText(cause) }
+  finally { if (!controller.signal.aborted) distributionLoading.value = false }
+})
+
+watch([activeFamily, prClassId, summary], async (_, __, cleanup) => {
+  prCurve.value = null
+  prCurveError.value = ''
+  if (!summary.value || activeFamily.value !== 'detection' || !taskResult.value) return
+  const controller = new AbortController()
+  cleanup(() => controller.abort())
+  try {
+    prCurve.value = await api<PrecisionRecallCurve>(runApi(reference.value, '/pr-curve', {
+      class_id: prClassId.value, iou_threshold: 0.5,
+    }), { signal: controller.signal })
+  } catch (cause) { if (!controller.signal.aborted) prCurveError.value = errorText(cause) }
+})
 
 watch([metric, condition, sampleStatus], () => {
   sampleOffset.value = 0
@@ -128,6 +181,15 @@ async function drill(row: MetricRow) {
   await nextTick()
   sampleSection.value?.focus({ preventScroll: true })
   sampleSection.value?.scrollIntoView({ block: 'start' })
+}
+function inspectDistribution(row: MetricRow) {
+  distributionMetric.value = row.metric
+}
+function inspectScore(sample: { sample_key: string }, selectedMetric: string) {
+  sampleKey.value = ''
+  sampleStatus.value = ''
+  metric.value = selectedMetric
+  void nextTick(() => { sampleKey.value = sample.sample_key })
 }
 function toggleReport(key: string, label: string) {
   if (reportKeys.value[key]) delete reportKeys.value[key]
@@ -190,7 +252,19 @@ async function downloadPackage() {
       <div class="stat"><span>任务路径</span><strong>{{ taskName(info.task_protocol) }}</strong><small v-if="info.task_protocol">{{ weightName(info.task_protocol) }}</small></div>
     </div>
     <p v-if="info.last_error" class="notice error" role="status">最近一次执行恢复信息：{{ info.last_error }}</p>
-    <div v-if="running" class="card working" role="status"><Activity :size="22"/><div><h2>{{ statusName[info.status] }}</h2><p>工作台会自动刷新。提交于 {{ date(info.created_at) }}。<span v-if="info.worker_id"> 执行进程 {{ info.worker_id }}。</span></p></div></div>
+    <div v-if="running" class="card working" role="status"><Activity :size="22"/><div>
+      <h2>{{ statusName[info.status] }}<span v-if="info.progress?.label"> · {{ info.progress.label }}</span></h2>
+      <p>工作台会自动刷新。提交于 {{ date(info.created_at) }}。<span v-if="info.worker_id"> 执行进程 {{ info.worker_id }}。</span></p>
+      <div v-if="info.progress" class="phase-progress">
+        <progress :value="info.progress.phase_index" :max="info.progress.phase_count"></progress>
+        <small>阶段 {{ info.progress.phase_index }} / {{ info.progress.phase_count }} · 更新于 {{ date(info.progress.updated_at) }}</small>
+      </div>
+      <p v-if="gpuTelemetry" class="muted small">服务器共享 GPU 状态（{{ date(gpuTelemetry.captured_at) }}）：
+        {{ gpuTelemetry.devices.find(item => item.device === info?.device)?.memory_used_mb ?? '—' }} /
+        {{ gpuTelemetry.devices.find(item => item.device === info?.device)?.memory_total_mb ?? '—' }} MiB，
+        利用率 {{ gpuTelemetry.devices.find(item => item.device === info?.device)?.utilization_percent ?? '—' }}%
+      </p>
+    </div></div>
     <p v-else-if="!summary && info.result?.error" class="notice error" role="alert">{{ info.result.error }}</p>
   </template>
 
@@ -210,10 +284,36 @@ async function downloadPackage() {
           <td v-if="row.family === 'detection'">{{ row.target_count ?? '—' }} 个真值框</td>
           <td v-if="row.family === 'segmentation'">{{ row.valid_pixels?.toLocaleString('zh-CN') ?? '—' }} 像素 · {{ row.scored_class_count ?? '—' }} 类</td>
           <td>{{ row.failed_count }}</td><td>{{ row.undefined_count }}</td><td>{{ row.infinite_count }}</td><td>{{ row.device }}</td>
-          <td><button class="button text-button" :aria-label="'查看 ' + metricName(row.metric) + ' 样本'" @click="drill(row)">样本 <ChevronRight :size="15"/></button></td>
+          <td class="toolbar"><button class="button text-button" :aria-label="'查看 ' + metricName(row.metric) + ' 样本'" @click="drill(row)">样本 <ChevronRight :size="15"/></button>
+            <button class="button text-button" :aria-label="'查看 ' + metricName(row.metric) + ' 分布'" @click="inspectDistribution(row)">分布</button></td>
         </tr></tbody>
       </table></div>
       <p v-if="!activeRows.length" class="empty-state">当前条件下没有此组指标。</p>
+    </section>
+
+    <section v-if="distributionMetric" class="card distribution-card spaced">
+      <div class="section-heading"><div><h2>{{ metricName(distributionMetric) }} 分数分布</h2>
+        <p>{{ condition || '总体' }} · {{ distribution?.higher_better ? '越高越好' : '越低越好' }} · {{ distribution?.finite_count || 0 }} 个有限分数</p></div>
+        <button class="button text-button push" @click="distributionMetric = ''">收起</button></div>
+      <p v-if="distributionError" class="notice error" role="alert">{{ distributionError }}</p>
+      <p v-else-if="distributionLoading" class="muted">正在计算分布…</p>
+      <template v-else-if="distribution">
+        <dl class="distribution-stats"><div><dt>最小</dt><dd>{{ number(distribution.min) }}</dd></div>
+          <div><dt>Q1</dt><dd>{{ number(distribution.q1) }}</dd></div><div><dt>中位数</dt><dd>{{ number(distribution.median) }}</dd></div>
+          <div><dt>Q3</dt><dd>{{ number(distribution.q3) }}</dd></div><div><dt>最大</dt><dd>{{ number(distribution.max) }}</dd></div>
+          <div><dt>失败 / 未定义 / 无穷</dt><dd>{{ distribution.status_counts.failed || 0 }} / {{ distribution.status_counts.undefined || 0 }} / {{ (distribution.status_counts.positive_infinity || 0) + (distribution.status_counts.negative_infinity || 0) }}</dd></div>
+        </dl>
+        <div v-if="distribution.bins.length" class="histogram" role="img" :aria-label="metricName(distributionMetric) + ' 分数直方图'">
+          <div v-for="(bin, index) in distribution.bins" :key="index" class="histogram-bin" :title="number(bin.start) + '–' + number(bin.end) + ' · ' + bin.count + ' 张'">
+            <span :style="{ height: Math.max(4, bin.count / histogramMaximum * 100) + '%' }"></span>
+            <small>{{ bin.count }}</small>
+          </div>
+        </div>
+        <div class="distribution-extremes">
+          <div><h3>较优样本</h3><button v-for="item in distribution.best_samples" :key="item.sample_key" class="button text-button" @click="inspectScore(item, distributionMetric)">{{ item.sample_id }} · {{ number(item.score) }}</button></div>
+          <div><h3>较差样本</h3><button v-for="item in distribution.worst_samples" :key="item.sample_key" class="button text-button" @click="inspectScore(item, distributionMetric)">{{ item.sample_id }} · {{ number(item.score) }}</button></div>
+        </div>
+      </template>
     </section>
 
     <section v-if="metric" ref="sampleSection" tabindex="-1" class="card table-card spaced anchor">
@@ -260,6 +360,25 @@ async function downloadPackage() {
           <tbody><tr v-for="(row, index) in taskResult.confusion_matrix" :key="index"><th scope="row" :title="summary.task_protocol?.classes[index]">{{ index }}</th><td v-for="(value, j) in row" :key="j" :class="{ diagonal: index === j }" :style="confusionCellStyle(value)" :title="`${summary.task_protocol?.classes[index] || index} → ${summary.task_protocol?.classes[j] || j}: ${value}`">{{ value }}</td></tr></tbody>
         </table></div>
       </details>
+      <div v-if="activeFamily === 'segmentation'" class="table-padding muted small">
+        忽略真值类别 ID：{{ summary.task_protocol?.ignore_ids.join('、') || '无' }}。
+        {{ summary.task_protocol?.exclude_from_mean.length ? '均值排除：' + summary.task_protocol.exclude_from_mean.map(index => summary!.task_protocol!.classes[index]).join('、') + '；这些类别仍保留在矩阵和逐类结果中。' : '所有有效类别均参与均值。' }}
+      </div>
+      <div v-if="activeFamily === 'detection'" class="pr-curve-panel table-padding">
+        <div class="section-heading"><div><h3>精确率–召回率曲线</h3><p>全数据集按置信度排序 · IoU 0.50</p></div>
+          <label class="compact-label">类别<select v-model.number="prClassId" aria-label="PR 曲线类别">
+            <option v-for="(name, index) in summary.task_protocol?.classes || []" :key="index" :value="index">{{ name }}</option>
+          </select></label></div>
+        <p v-if="prCurveError" class="muted small">{{ prCurveError }}</p>
+        <svg v-else-if="prCurve" class="pr-chart" viewBox="0 0 100 100" role="img" :aria-label="prCurve.class_name + ' PR 曲线，IoU 0.50'">
+          <path d="M10 10V90H90 M10 50H90 M50 10V90" class="pr-grid"/>
+          <polyline v-if="prPolyline" :points="prPolyline" class="pr-line"/>
+          <text x="10" y="98">召回率 0</text><text x="78" y="98">1.0</text>
+          <text x="0" y="12">精确率 1.0</text><text x="2" y="88">0</text>
+        </svg>
+        <p v-else class="muted small">该类别没有可绘制的预测点。</p>
+        <p v-if="prCurve" class="muted small">{{ prCurve.points.length }} 个置信度点。详细点表见“检测 PR 曲线 CSV”。</p>
+      </div>
     </section>
 
     <section id="report-export" class="card spaced">

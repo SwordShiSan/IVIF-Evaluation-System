@@ -1,6 +1,9 @@
 import csv
 import json
 import os
+import subprocess
+import sys
+import textwrap
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -158,6 +161,8 @@ class RunTests(unittest.TestCase):
             model.assert_called_once()
         status = self.client.get(f"/api/runs/{run_id}")
         self.assertEqual(status.json["status"], "SUCCEEDED", status.json)
+        self.assertEqual(status.json["progress"]["stage"], "publishing")
+        self.assertEqual(status.json["progress"]["phase_index"], status.json["progress"]["phase_count"])
         response = self.client.get(f"/api/runs/{run_id}/csv/samples")
         with response:
             rows = list(csv.DictReader(response.get_data(as_text=True).splitlines()))
@@ -217,6 +222,114 @@ class RunTests(unittest.TestCase):
         self.assertNotEqual(first["lease_token"], second["lease_token"])
         self.assertFalse(self.store.finish(run_id, first["lease_token"], "SUCCEEDED", {}))
         self.assertTrue(self.store.finish(run_id, second["lease_token"], "SUCCEEDED", {"ok": True}))
+
+    def test_progress_is_fenced_by_the_current_lease(self):
+        run_id = self.queue()
+        first = self.store.claim("first", lease_seconds=30, max_attempts=2)
+        old_progress = {"stage": "model_inference", "label": "融合模型推理", "phase_index": 2, "phase_count": 5}
+        self.assertTrue(self.store.set_progress(run_id, first["lease_token"], old_progress))
+        self.expire(run_id)
+        second = self.store.claim("second", lease_seconds=30, max_attempts=2)
+        new_progress = {"stage": "metric", "label": "计算 EN 指标", "phase_index": 3, "phase_count": 5}
+        self.assertFalse(self.store.set_progress(run_id, first["lease_token"], old_progress))
+        self.assertTrue(self.store.set_progress(run_id, second["lease_token"], new_progress))
+        self.assertEqual(self.client.get(f"/api/runs/{run_id}").json["progress"], new_progress)
+
+    def test_worker_process_exit_reclaims_run_and_publishes_only_retry_output(self):
+        run_id = self.queue()
+        state = str(self.settings.state_root)
+        child_cwd = Path(__file__).resolve().parents[1]
+        interrupted_script = textwrap.dedent("""
+            import sys
+            from pathlib import Path
+            from evaluation.run_store import RunStore
+            state = Path(sys.argv[1])
+            store = RunStore(state / \"runs.sqlite3\")
+            run = store.claim(\"interrupted-worker\", lease_seconds=30, max_attempts=2)
+            assert run is not None
+            store.set_progress(run[\"id\"], run[\"lease_token\"], {
+                \"stage\": \"model_inference\", \"label\": \"融合模型推理\", \"phase_index\": 2,
+                \"phase_count\": 5, \"updated_at\": \"2026-12-06T00:00:00+00:00\",
+            })
+            scratch = state / \"runs\" / (\".\" + run[\"id\"] + \"-interrupted\")
+            scratch.mkdir(parents=True)
+            (scratch / \"partial.tmp\").write_text(\"incomplete\", encoding=\"utf-8\")
+            print(run[\"lease_token\"])
+        """)
+        crashed = subprocess.run([sys.executable, "-c", interrupted_script, state], cwd=child_cwd,
+                                 capture_output=True, text=True, check=True)
+        stale_token = crashed.stdout.strip()
+        self.assertTrue(stale_token)
+        self.expire(run_id)
+        retry_script = textwrap.dedent("""
+            import json, sys
+            from pathlib import Path
+            from evaluation.run_inputs import Settings
+            from evaluation.run_store import RunStore
+            from evaluation.worker import cleanup_stale_attempts
+            state = Path(sys.argv[1])
+            settings = Settings(state.parent / \"data\", state.parent / \"catalog\",
+                                state.parent / \"models\", state, state.parent / \"cache\")
+            store = RunStore(state / \"runs.sqlite3\")
+            removed = cleanup_stale_attempts(settings, store)
+            run = store.claim(\"restarted-worker\", lease_seconds=30, max_attempts=2)
+            assert run is not None and run[\"attempt_count\"] == 2
+            output = state / \"runs\" / (run[\"id\"] + \".attempt-2\")
+            output.mkdir(parents=True)
+            (output / \"samples.csv\").write_text(\"metric,score\\\\nen,1\\\\n\", encoding=\"utf-8\")
+            progress = {\"stage\": \"publishing\", \"label\": \"校验并发布结果\", \"phase_index\": 5,
+                        \"phase_count\": 5, \"updated_at\": \"2026-12-06T00:01:00+00:00\"}
+            assert not store.set_progress(run[\"id\"], sys.argv[2], progress)
+            assert store.set_progress(run[\"id\"], run[\"lease_token\"], progress)
+            result = {\"output_directory\": \"runs/\" + output.name, \"csv\": [\"samples.csv\"]}
+            assert store.finish(run[\"id\"], run[\"lease_token\"], \"SUCCEEDED\", result)
+            print(json.dumps({\"removed\": removed, \"output\": result[\"output_directory\"]}))
+        """)
+        retried = subprocess.run([sys.executable, "-c", retry_script, state, stale_token], cwd=child_cwd,
+                                 capture_output=True, text=True, check=True)
+        response = json.loads(retried.stdout.strip())
+        self.assertIn(f".{run_id}-interrupted", response["removed"])
+        self.assertEqual(response["output"], f"runs/{run_id}.attempt-2")
+        record = self.store.get(runs, run_id)
+        self.assertEqual(record["status"], "SUCCEEDED")
+        self.assertEqual(record["attempt_count"], 2)
+        self.assertFalse((self.settings.state_root / "runs" / f".{run_id}-interrupted").exists())
+        self.assertTrue((self.settings.state_root / record["result"]["output_directory"] / "samples.csv").is_file())
+
+    def test_run_purpose_is_frozen_and_filterable(self):
+        acceptance = self.preview(purpose="acceptance")
+        self.assertEqual(acceptance.status_code, 200, acceptance.json)
+        run_id = self.submit(acceptance.json["preview_id"], key="acceptance-run").json["run_id"]
+        self.assertEqual(self.client.get(f"/api/runs/{run_id}").json["purpose"], "acceptance")
+        records = self.client.get("/api/runs?purpose=acceptance").json["runs"]
+        self.assertEqual([row["id"] for row in records], [run_id])
+        self.assertEqual(self.preview(purpose=[]).status_code, 422)
+
+    def test_device_endpoint_reports_timestamped_shared_gpu_telemetry(self):
+        with (patch("evaluation.api.available_cuda_devices", return_value=[
+                {"device": "cuda:2", "name": "RTX Test"}]),
+              patch("evaluation.api.subprocess.run", return_value=type("Result", (), {
+                  "returncode": 0, "stdout": "2, RTX Test, 1536, 24576, 42\n", "stderr": "",
+              })())):
+            response = self.client.get("/api/devices")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["gpu_telemetry"]["scope"], "shared-host")
+        self.assertEqual(response.json["gpu_telemetry"]["devices"][0], {
+            "device": "cuda:2", "name": "RTX Test", "memory_used_mb": 1536,
+            "memory_total_mb": 24576, "utilization_percent": 42,
+        })
+        self.assertTrue(response.json["gpu_telemetry"]["captured_at"])
+
+    def test_device_telemetry_keeps_unsupported_values_without_failing(self):
+        with (patch("evaluation.api.available_cuda_devices", return_value=[
+                {"device": "cuda:2", "name": "RTX Test"}]),
+              patch("evaluation.api.subprocess.run", return_value=type("Result", (), {
+                  "returncode": 0, "stdout": "2, RTX Test, N/A, N/A, N/A\n", "stderr": "",
+              })())):
+            response = self.client.get("/api/devices")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json["gpu_telemetry"]["devices"][0]["memory_used_mb"], None)
+        self.assertEqual(response.json["gpu_telemetry"]["devices"][0]["utilization_percent"], None)
 
     def test_expired_run_becomes_failed_after_attempt_limit(self):
         run_id = self.queue()

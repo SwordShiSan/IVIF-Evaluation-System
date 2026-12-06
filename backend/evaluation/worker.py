@@ -329,12 +329,18 @@ def _detection_rows(result):
 
 
 def _export_task_results(attempt, task_results):
-    _write_json(attempt / "task-results.json", task_results)
+    _write_json(attempt / "task-results.json", {
+        family: {key: value for key, value in result.items() if key != "pr_curves"}
+        for family, result in task_results.items()
+    })
     _write_csv(attempt / "classes.csv", TASK_CLASS_COLUMNS, (
         {"family": family, **row} for family, result in task_results.items() for row in result["class_rows"]
     ))
     files = ["classes.csv"]
     if "detection" in task_results:
+        files.append("pr-curves.csv")
+        _write_csv(attempt / files[-1], ("class_id", "class_name", "iou_threshold", "rank", "score",
+                                        "precision", "recall"), task_results["detection"]["pr_curves"])
         files.append("detection-matches.csv")
         _write_csv(attempt / files[-1], ("sample_key", "status", "target_index", "prediction_index",
                                       "class_id", "iou"), _detection_rows(task_results["detection"]))
@@ -348,18 +354,33 @@ def _export_task_results(attempt, task_results):
     return files
 
 
-def evaluate(settings, run):
+def evaluate(settings, run, progress=None):
     snapshot = run["snapshot"]
     root = settings.state_root / "runs"
     root.mkdir(parents=True, exist_ok=True)
     attempt_number = run.get("attempt_count", 1)
     destination_name = f"{run['id']}.attempt-{attempt_number}"
     destination = root / destination_name
+    metrics = snapshot["metrics"]
+    phases = 2 + int(bool(snapshot.get("downstream"))) + int(any(
+        metric["family"] in TASK_FAMILIES for metric in metrics
+    )) + len(metrics) + 1
+    phase_index = 0
+
+    def report(stage, label):
+        nonlocal phase_index
+        phase_index += 1
+        if progress:
+            progress({"stage": stage, "label": label, "phase_index": min(phase_index, phases),
+                      "phase_count": phases, "updated_at": datetime.now(timezone.utc).isoformat()})
+
     with TemporaryDirectory(prefix=f".{run['id']}-", dir=root) as temp:
         staging = Path(temp)
         attempt = staging / "publish"
         attempt.mkdir()
         _write_json(attempt / "config.json", snapshot)
+        report("input_validation", "核对并准备输入")
+        report("model_inference", "融合模型推理")
         try:
             outcomes, data, label_errors = _model_outputs(settings, snapshot, attempt, staging)
         except (OSError, RunnerError, RunInputError) as error:
@@ -367,6 +388,7 @@ def evaluate(settings, run):
             data = staging / "input"
             label_errors = {}
         if snapshot.get("downstream"):
+            report("downstream_inference", "下游任务推理")
             _downstream_outputs(settings, snapshot, outcomes, attempt, staging)
         artifact_index = {}
         for key, outcome in outcomes.items():
@@ -382,6 +404,8 @@ def evaluate(settings, run):
         metric_ids = [metric["id"] for metric in snapshot["metrics"]]
         runtime_changed = library_versions(metric_ids) != snapshot["metric_runtime"]
         families = sorted({metric["family"] for metric in snapshot["metrics"]} & TASK_FAMILIES)
+        if families:
+            report("task_scoring", "检测 / 分割指标计算")
         task_results = {family: _task_result(snapshot, family, outcomes, staging, attempt,
                                              label_errors, runtime_changed) for family in families}
         sample_columns = (*SAMPLE_COLUMNS, "prediction", *PROVENANCE_COLUMNS) if task_results else SAMPLE_COLUMNS
@@ -395,7 +419,8 @@ def evaluate(settings, run):
             details.writeheader()
             summaries = csv.DictWriter(summary_file, fieldnames=summary_columns)
             summaries.writeheader()
-            for metric in snapshot["metrics"]:
+            for metric in metrics:
+                report("metric", f"计算 {metric['id']} 指标")
                 family = metric["family"]
                 if family in task_results:
                     rows, summary = _task_rows(snapshot, metric, task_results[family], outcomes)
@@ -405,6 +430,7 @@ def evaluate(settings, run):
                     summaries.writerows(_summaries(rows))
                 details.writerows(rows)
                 totals.update(row["status"] for row in rows)
+        report("publishing", "校验并发布结果")
         attempt.rename(destination)
     successful = sum(totals[status] for status in SUCCESS)
     status = "SUCCEEDED" if successful == totals.total() else "PARTIAL" if successful else "FAILED"
@@ -499,8 +525,9 @@ def work_once(settings, store):
 
     keeper = Thread(target=heartbeat, daemon=True)
     keeper.start()
+    progress = lambda payload: store.set_progress(run["id"], run["lease_token"], payload)
     try:
-        status, result = evaluate(settings, run)
+        status, result = evaluate(settings, run, progress=progress)
     except Exception as error:
         logger.exception("Evaluation run %s failed", run["id"])
         status, result = "FAILED", {"error": str(error)}
@@ -515,7 +542,9 @@ def _attempt_child(configuration_path):
     configuration_path = Path(configuration_path)
     configuration = json.loads(configuration_path.read_text(encoding="utf-8"))
     settings = Settings.from_env()
-    status, result = evaluate(settings, configuration)
+    store = RunStore(settings.state_root / "runs.sqlite3")
+    progress = lambda payload: store.set_progress(configuration["id"], configuration["lease_token"], payload)
+    status, result = evaluate(settings, configuration, progress=progress)
     response = configuration_path.with_suffix(".result.json")
     response.write_text(json.dumps({"status": status, "result": result}, ensure_ascii=False), encoding="utf-8")
 

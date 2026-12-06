@@ -79,6 +79,8 @@ export interface Run {
   lease_expires_at?: string | null
   last_error?: string | null
   worker_id?: string | null
+  purpose?: 'evaluation' | 'acceptance' | 'historical'
+  progress?: { stage: string; label: string; phase_index: number; phase_count: number; updated_at: string } | null
   dataset_id: string
   scope: string
   condition: string | null
@@ -89,6 +91,30 @@ export interface Run {
   task_protocol: Protocol | null
   result: { csv?: string[]; metric_status_counts?: Record<string, number>; error?: string;
     output_directory?: string } | null
+}
+
+export interface ScoreDistribution {
+  metric: string
+  condition: string
+  higher_better: boolean
+  planned_count: number
+  finite_count: number
+  status_counts: Record<string, number>
+  min: number | null
+  q1: number | null
+  median: number | null
+  q3: number | null
+  max: number | null
+  bins: { start: number; end: number; count: number }[]
+  best_samples: { sample_key: string; sample_id: string; score: number; condition: string }[]
+  worst_samples: { sample_key: string; sample_id: string; score: number; condition: string }[]
+}
+
+export interface PrecisionRecallCurve {
+  class_id: number
+  class_name: string
+  iou_threshold: number
+  points: { rank: number; score: number; precision: number; recall: number }[]
 }
 
 export interface MetricRow {
@@ -169,6 +195,8 @@ export interface ComparedRun {
   source: string
   model_name: string
   dataset_id: string
+  scope: string
+  condition: string | null
   task_protocol: Protocol | null
   row: MetricRow | null
   rank: number | null

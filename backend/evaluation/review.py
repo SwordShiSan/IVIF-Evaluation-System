@@ -11,19 +11,22 @@ from PIL import Image, ImageDraw, ImageOps
 
 from .history import run_item
 from .run_inputs import RunInputError, checked_path
-from .task_metrics import _boxes
+from .task_metrics import _boxes, detection_matches, detection_summary, read_reference_yolo_targets
 
 
 CSV_FILES = {
     "samples": "samples.csv", "summary": "summary.csv", "classes": "classes.csv",
-    "detection-matches": "detection-matches.csv", "confusion-matrix": "confusion-matrix.csv",
+    "detection-matches": "detection-matches.csv", "pr-curves": "pr-curves.csv",
+    "confusion-matrix": "confusion-matrix.csv",
 }
 PALETTE = ("#727f91", "#35c486", "#ffad51", "#a78bfa", "#38bdf8", "#fb7185", "#f2d055",
            "#69d8ee", "#f472b6", "#5891ff", "#c084fc", "#46deb8", "#ee6b55", "#cbdf6e", "#c59a72")
 COUNTS = frozenset({
     "planned_count", "success_count", "failed_count", "undefined_count", "infinite_count",
     "finite_count", "evaluated_count", "target_count", "valid_pixels", "scored_class_count",
+    "class_id", "rank",
 })
+FLOATS = frozenset({"score", "mean", "iou", "iou_threshold", "precision", "recall"})
 ASSET_KINDS = ("infrared", "visible", "fused_image", "detections", "segmentation_mask", "label")
 
 
@@ -89,8 +92,8 @@ class Review:
     def csv_rows(self, name):
         with self.csv_path(name).open(encoding="utf-8-sig", newline="") as stream:
             for row in csv.DictReader(stream):
-                yield {key: (int(value) if key in COUNTS and value else None) if key in COUNTS
-                       else finite(value) if key in ("score", "mean") else value
+                yield {key: (int(value) if value else None) if key in COUNTS
+                       else finite(value) if key in FLOATS else value
                        for key, value in row.items()}
 
     def task(self):
@@ -102,7 +105,7 @@ class Review:
     def summary(self):
         task = {}
         for key, value in self.task().items():
-            task[key] = {field: item for field, item in value.items() if field != "samples"}
+            task[key] = {field: item for field, item in value.items() if field not in {"samples", "pr_curves"}}
         rows = list(self.csv_rows("summary"))
         for row in rows:
             details = task.get(row["family"], {})
@@ -119,6 +122,91 @@ class Review:
             "model_sha256": self.snapshot["model"]["weight_sha256"],
             "protocol_version": self.snapshot["protocol_version"],
         }
+
+    def distribution(self, metric_id, condition=""):
+        metric = next((item for item in self.snapshot.get("metrics", []) if item["id"] == metric_id), None)
+        if metric is None:
+            raise ReviewError("metric_unavailable", "该运行没有此指标", 404)
+        rows = [row for row in self.csv_rows("samples")
+                if row["metric"] == metric_id and row["condition"] == condition]
+        statuses = {}
+        scores = []
+        for row in rows:
+            statuses[row["status"]] = statuses.get(row["status"], 0) + 1
+            if row["status"] == "ok" and row["score"] is not None:
+                scores.append({"sample_key": row["sample_key"], "sample_id": row["sample_id"],
+                               "score": row["score"], "condition": row["condition"]})
+        values = sorted(item["score"] for item in scores)
+
+        def quantile(fraction):
+            if not values:
+                return None
+            position = (len(values) - 1) * fraction
+            lower = int(position)
+            upper = min(lower + 1, len(values) - 1)
+            return values[lower] + (values[upper] - values[lower]) * (position - lower)
+
+        bins = []
+        if values:
+            low, high = values[0], values[-1]
+            width = (high - low) / 10 if high > low else 0
+            counts = [0] * (10 if width else 1)
+            for value in values:
+                index = min(9, int((value - low) / width)) if width else 0
+                counts[index] += 1
+            bins = [{"start": low + index * width if width else low,
+                     "end": low + (index + 1) * width if width else high,
+                     "count": count} for index, count in enumerate(counts)]
+        ordered = sorted(scores, key=lambda item: item["score"],
+                         reverse=bool(metric.get("higher_better")))
+        return {
+            "metric": metric_id, "condition": condition, "higher_better": metric.get("higher_better", True),
+            "planned_count": len(rows), "status_counts": statuses, "finite_count": len(values),
+            "min": values[0] if values else None, "q1": quantile(.25), "median": quantile(.5),
+            "q3": quantile(.75), "max": values[-1] if values else None, "bins": bins,
+            "best_samples": ordered[:5], "worst_samples": list(reversed(ordered[-5:])),
+        }
+
+    def pr_curve(self, class_id, iou_threshold=0.5):
+        task = self.task()
+        detection = task.get("detection")
+        if detection is None:
+            raise ReviewError("curve_unavailable", "该运行没有检测结果", 404)
+        if iou_threshold not in detection.get("iou_thresholds", []):
+            raise ReviewError("curve_threshold", "IoU 阈值不可用", 422)
+        if not 0 <= class_id < len(self.snapshot.get("task_protocol", {}).get("classes", [])):
+            raise ReviewError("curve_class", "检测类别编号无效", 422)
+        try:
+            rows = [row for row in self.csv_rows("pr-curves")
+                    if row["class_id"] == class_id and row["iou_threshold"] == iou_threshold]
+        except ReviewError as error:
+            if error.code != "csv_missing":
+                raise
+            protocol = self.snapshot["task_protocol"]
+            contributions = []
+            for sample in self.snapshot["samples"]:
+                if sample.get("label") is None:
+                    continue
+                visible = sample.get("visible") or {}
+                prediction = json.loads(self.asset(sample, "detections"))
+                label_raw = self.asset(sample, "label")
+                label_path = checked_path(self.assets_root, sample["label"]["path"])
+                if sha256(label_raw).hexdigest() != sample["label"]["sha256"]:
+                    raise ReviewError("asset_changed", "真值摘要与冻结记录不符", 409)
+                targets = read_reference_yolo_targets(
+                    label_path, (visible["width"], visible["height"]),
+                )
+                contributions.append(detection_matches(
+                    prediction, targets, class_count=len(protocol["classes"]),
+                    image_size=(visible["width"], visible["height"]),
+                ))
+            rows = [row for row in detection_summary(contributions, protocol["classes"])["pr_curves"]
+                    if row["class_id"] == class_id and row["iou_threshold"] == iou_threshold]
+        return {"class_id": class_id,
+                "class_name": self.snapshot["task_protocol"]["classes"][class_id],
+                "iou_threshold": iou_threshold,
+                "points": [{key: row[key] for key in ("rank", "score", "precision", "recall")}
+                           for row in rows]}
 
     def artifact_index(self):
         if self.index is None:

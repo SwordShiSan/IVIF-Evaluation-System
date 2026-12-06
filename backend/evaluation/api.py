@@ -1,6 +1,10 @@
 """Local Flask API for registering model packages and submitting evaluation runs."""
 
 from importlib.metadata import PackageNotFoundError, version
+from datetime import datetime, timezone
+import csv
+import io
+import subprocess
 from uuid import uuid4
 
 from flask import Flask, jsonify, request, send_file
@@ -162,6 +166,9 @@ def preview_run(settings, store, data):
     seed = data.get("seed", 0)
     if type(seed) is not int or not 0 <= seed < 2**63:
         raise RunInputError("seed must be an integer between 0 and 2^63-1")
+    purpose = data.get("purpose", "evaluation")
+    if not isinstance(purpose, str) or purpose not in {"evaluation", "acceptance"}:
+        raise RunInputError("purpose must be evaluation or acceptance")
     package = model["package"]
     if package.get("kind") in DOWNSTREAM_ARTIFACTS:
         raise RunInputError("model_id must identify a fusion package")
@@ -233,7 +240,7 @@ def preview_run(settings, store, data):
         for metric in selected if METRICS[metric].family == "iqa"
     }
     return {
-        "protocol_version": PROTOCOL_VERSION, "scope": scope, "condition": condition,
+        "protocol_version": PROTOCOL_VERSION, "purpose": purpose, "scope": scope, "condition": condition,
         "dataset_id": manifest["dataset_id"], "dataset_version": manifest["dataset_version"],
         "manifest_sha256": manifest["manifest_sha256"], "model_id": model_id, "model": package,
         "device": device, "image": image, "seed": seed, "samples": samples,
@@ -288,7 +295,34 @@ def create_app(settings=None):
             available.extend(available_cuda_devices(image))
         except RunnerError as error:
             issue = str(error)
-        return jsonify(devices=available, gpu_issue=issue)
+        captured_at = datetime.now(timezone.utc).isoformat()
+        telemetry, telemetry_issue = [], None
+        try:
+            completed = subprocess.run(
+                ["nvidia-smi", "--query-gpu=index,name,memory.used,memory.total,utilization.gpu",
+                 "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=3, check=False,
+            )
+            if completed.returncode:
+                telemetry_issue = (completed.stderr or completed.stdout).strip()[-500:] or "nvidia-smi failed"
+            else:
+                for row in csv.reader(io.StringIO(completed.stdout)):
+                    if len(row) != 5:
+                        continue
+                    index, name, used, total, utilization = (item.strip() for item in row)
+                    def number_or_none(value):
+                        try:
+                            return int(value)
+                        except ValueError:
+                            return None
+                    telemetry.append({"device": f"cuda:{index}", "name": name,
+                                      "memory_used_mb": number_or_none(used), "memory_total_mb": number_or_none(total),
+                                      "utilization_percent": number_or_none(utilization)})
+        except (OSError, subprocess.TimeoutExpired, ValueError) as error:
+            telemetry_issue = str(error)
+        return jsonify(devices=available, gpu_issue=issue, gpu_telemetry={
+            "scope": "shared-host", "captured_at": captured_at, "devices": telemetry,
+            "issue": telemetry_issue,
+        })
 
     @app.get("/api/health/live")
     def live():

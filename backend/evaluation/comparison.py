@@ -80,8 +80,8 @@ def compare(reviews, metric, condition):
     groups = defaultdict(list)
     signatures = {}
     for review in reviews:
-        entry = {key: review.info[key] for key in ("id", "source", "status", "model_name",
-                                                  "dataset_id", "task_protocol")}
+        entry = {key: review.info.get(key) for key in ("id", "source", "status", "model_name",
+                                                       "dataset_id", "scope", "condition", "task_protocol")}
         entry.update(row=None, rank=None, group=None, reason=None, comparisons=[])
         try:
             summary = review.summary()

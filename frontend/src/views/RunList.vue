@@ -12,14 +12,15 @@ const dataset = ref('')
 const source = ref('')
 const model = ref('')
 const status = ref('')
+const purpose = ref('')
 const offset = ref(0)
 const refresh = ref(0)
 const more = ref(false)
 const loading = ref(true)
 const error = ref('')
 const limit = 20
-watch([dataset, source, model, status], () => { offset.value = 0 }, { flush: 'sync' })
-watch([dataset, source, model, status, offset, refresh], async (_, __, cleanup) => {
+watch([dataset, source, model, status, purpose], () => { offset.value = 0 }, { flush: 'sync' })
+watch([dataset, source, model, status, purpose, offset, refresh], async (_, __, cleanup) => {
   const controller = new AbortController()
   cleanup(() => controller.abort())
   error.value = ''
@@ -27,7 +28,7 @@ watch([dataset, source, model, status, offset, refresh], async (_, __, cleanup) 
   try {
     const result = await api<RunPage>(query('/api/runs', {
       dataset_id: dataset.value || undefined, source: source.value || undefined, model_id: model.value || undefined,
-      status: status.value || undefined, offset: offset.value, limit,
+      status: status.value || undefined, purpose: purpose.value || undefined, offset: offset.value, limit,
     }), { signal: controller.signal })
     rows.value = result.runs
     sources.value = result.sources
@@ -51,6 +52,7 @@ watch([dataset, source, model, status, offset, refresh], async (_, __, cleanup) 
       <label>模型<select v-model="model"><option value="">全部模型</option><option v-for="(name, key) in modelOptions" :key="key" :value="key">{{ name }} · {{ key.slice(0, 7) }}</option></select></label>
       <label>来源<select v-model="source"><option value="">全部来源</option><option v-for="item in sources" :key="item" :value="item">{{ sourceName(item) }}</option></select></label>
       <label>状态<select v-model="status"><option value="">全部状态</option><option v-for="item in statusValues" :key="item" :value="item">{{ statusName[item] }}</option></select></label>
+      <label>用途<select v-model="purpose"><option value="">全部用途</option><option value="evaluation">正式评测</option><option value="acceptance">验收</option><option value="historical">历史运行</option></select></label>
     </div>
   </section>
   <section class="card table-card spaced">
@@ -66,7 +68,7 @@ watch([dataset, source, model, status, offset, refresh], async (_, __, cleanup) 
             <td><b>{{ datasetsName[run.dataset_id] || run.dataset_id }}</b> / {{ run.scope }}<small>{{ run.condition || run.planned_count + ' 个样本' }}</small></td>
             <td>{{ taskName(run.task_protocol) }}</td><td>{{ sourceName(run.source) }}</td>
             <td><span class="pill" :data-state="run.status">{{ statusName[run.status] }}</span></td>
-            <td>{{ date(run.created_at) }}</td>
+            <td>{{ date(run.created_at) }}<small>{{ run.purpose === 'acceptance' ? '验收' : run.purpose === 'evaluation' ? '正式评测' : '历史运行' }}</small></td>
             <td><RouterLink :to="runPath(run)" class="button icon-button" :aria-label="'查看运行 ' + run.id"><ArrowRight :size="16"/></RouterLink></td>
           </tr>
         </tbody>

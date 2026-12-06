@@ -3,6 +3,7 @@ from dataclasses import replace
 import hashlib
 from io import BytesIO
 import json
+import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -11,6 +12,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from PIL import Image
+import numpy as np
 
 from evaluation.api import create_app
 from evaluation.comparison import compare
@@ -84,6 +86,94 @@ class WorkbenchTests(unittest.TestCase):
             writer.writeheader()
             writer.writerow(row)
 
+    def publish_task(self, family, run_id):
+        snapshot = json.loads(json.dumps(self.snapshot))
+        sample = snapshot["samples"][0]
+        task_root = self.settings.data_root / "task-labels"
+        task_root.mkdir(exist_ok=True)
+        protocol = {"source": "native", "classes": ["background", "object"] if family == "segmentation" else ["car"],
+                    "ignore_ids": [], "exclude_from_mean": [], "weight_sha256": None}
+        if family == "detection":
+            label = task_root / "boxes.txt"
+            label.write_text("0 0.3125 0.4166667 0.375 0.5\n", encoding="utf-8")
+            sample["label"] = {"path": "task-labels/boxes.txt", "sha256": file_digest(label),
+                               "boxes": [{"class_id": 0, "xyxy": [1, 1, 4, 4]}]}
+            snapshot["task_protocol"] = protocol
+            snapshot["metrics"] = [{"id": "map50", "family": family, "higher_better": True}]
+        else:
+            label = task_root / "ground.png"
+            Image.fromarray(np.array([[0, 1, 1, 0, 0, 0, 0, 0]] * 6, dtype="uint8")).save(label)
+            sample["label"] = {"path": "task-labels/ground.png", "sha256": file_digest(label)}
+            snapshot["task_protocol"] = protocol
+            snapshot["metrics"] = [{"id": "miou", "family": family, "higher_better": True}]
+        sample.setdefault("eligible_metrics", []).append(family)
+        path = self.publish(self.settings.state_root, run_id, snapshot, 1.25)
+        fused = path / "image.png"
+        artifacts = {"fused_image": {"path": fused.name, "sha256": file_digest(fused)}}
+        if family == "detection":
+            prediction = path / "detections.json"
+            prediction.write_text(json.dumps([{"class_id": 0, "xyxy": [1, 1, 4, 4], "score": 0.9}]),
+                                  encoding="utf-8")
+            artifacts["detections"] = {"path": prediction.name, "sha256": file_digest(prediction)}
+            task = {"protocol": protocol, "iou_thresholds": [0.5 + .05 * i for i in range(10)],
+                    "samples": {KEY: {"status": "ok", "prediction": prediction.name,
+                                      "details": {"iou_threshold": 0.5, "matches": [],
+                                                  "unmatched_prediction_indices": [],
+                                                  "unmatched_target_indices": []}}}}
+            matches_file = path / "detection-matches.csv"
+            self.write(matches_file, {"sample_key": KEY, "status": "tp", "target_index": 0,
+                                      "prediction_index": 0, "class_id": 0, "iou": 1.0})
+            files = ["samples.csv", "summary.csv", "detection-matches.csv"]
+            task_results = {"detection": task}
+        else:
+            prediction = path / "mask.png"
+            Image.fromarray(np.array([[0, 1, 1, 0, 0, 0, 0, 0]] * 6, dtype="uint8")).save(prediction)
+            artifacts["segmentation_mask"] = {"path": prediction.name, "sha256": file_digest(prediction)}
+            task = {"protocol": protocol, "samples": {KEY: {"status": "ok", "prediction": prediction.name,
+                                                              "valid_pixels": 48, "correct_pixels": 48,
+                                                              "confusion_matrix": [[40, 0], [0, 8]]}}}
+            files = ["samples.csv", "summary.csv"]
+            task_results = {"segmentation": task}
+        (path / "config.json").write_text(json.dumps(snapshot), encoding="utf-8")
+        (path / "artifacts.json").write_text(json.dumps({KEY: {"artifacts": artifacts}}), encoding="utf-8")
+        (path / "task-results.json").write_text(json.dumps(task_results), encoding="utf-8")
+        store = RunStore(self.settings.state_root / "runs.sqlite3")
+        with store.engine.begin() as connection:
+            connection.execute(runs.update().where(runs.c.id == run_id).values(
+                snapshot=snapshot, result={"csv": files},
+            ))
+        return path
+
+    def test_detection_pr_curve_json_and_original_size_overlay_downloads(self):
+        self.publish_task("detection", "c" * 32)
+        base = f"/api/runs/{'c' * 32}"
+        curve = self.client.get(base + "/pr-curve?class_id=0").json
+        self.assertEqual(curve["class_name"], "car")
+        self.assertEqual(curve["points"][0]["recall"], 1.0)
+        predictions = self.client.get(base + "/assets/detections",
+                                      query_string={"sample_key": KEY, "download": "1"})
+        self.assertEqual(predictions.status_code, 200)
+        self.assertIn("attachment", predictions.headers["Content-Disposition"])
+        overlay = self.client.get(base + "/assets/overlay", query_string={"sample_key": KEY})
+        self.assertEqual(overlay.status_code, 200, overlay.json)
+        self.assertEqual(Image.open(BytesIO(overlay.data)).size, (8, 6))
+        self.assertIn("attachment", overlay.headers["Content-Disposition"])
+
+    def test_segmentation_raw_class_id_mask_and_overlay_are_downloadable(self):
+        self.publish_task("segmentation", "d" * 32)
+        base = f"/api/runs/{'d' * 32}"
+        raw = self.client.get(base + "/assets/segmentation_mask", query_string={
+            "sample_key": KEY, "format": "id", "download": "1",
+        })
+        decoded = Image.open(BytesIO(raw.data))
+        self.assertEqual(decoded.mode, "L")
+        self.assertEqual(decoded.size, (8, 6))
+        self.assertEqual(decoded.getpixel((1, 0)), 1)
+        self.assertIn("attachment", raw.headers["Content-Disposition"])
+        overlay = self.client.get(base + "/assets/overlay", query_string={"sample_key": KEY})
+        self.assertEqual(overlay.status_code, 200, overlay.json)
+        self.assertEqual(Image.open(BytesIO(overlay.data)).size, (8, 6))
+
     def compare(self, ids):
         return self.client.post("/api/run-comparisons", json={
             "metric": "en", "runs": [{"source": source, "id": identifier} for source, identifier in ids],
@@ -107,6 +197,24 @@ class WorkbenchTests(unittest.TestCase):
                 self.assertEqual(download.status_code, 200)
                 self.assertIn("attachment", download.headers["Content-Disposition"])
         self.assertEqual(file_digest(self.archive_database), before)
+
+    def test_legacy_read_only_history_without_progress_column_remains_readable(self):
+        with sqlite3.connect(self.archive_database) as connection:
+            connection.execute("ALTER TABLE runs DROP COLUMN progress")
+        before = file_digest(self.archive_database)
+        result = self.client.get("/api/runs?source=previous&purpose=historical").json
+        self.assertEqual([row["id"] for row in result["runs"]], [RUN_B])
+        self.assertEqual(result["runs"][0]["purpose"], "historical")
+        self.assertIsNone(result["runs"][0]["progress"])
+        self.assertEqual(file_digest(self.archive_database), before)
+
+    def test_distribution_endpoint_keeps_statuses_out_of_finite_bins(self):
+        result = self.client.get(f"/api/runs/{RUN_A}/distribution?metric=en").json
+        self.assertEqual(result["planned_count"], 1)
+        self.assertEqual(result["finite_count"], 1)
+        self.assertEqual(result["median"], 1.25)
+        self.assertEqual(sum(item["count"] for item in result["bins"]), 1)
+        self.assertEqual(result["best_samples"][0]["sample_key"], KEY)
 
     def test_comparison_groups_only_equal_samples_and_finite_scores(self):
         result = self.compare([("main", RUN_A), ("previous", RUN_B)]).json

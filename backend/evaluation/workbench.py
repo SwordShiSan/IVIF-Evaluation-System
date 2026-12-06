@@ -3,11 +3,12 @@
 from io import BytesIO
 from hashlib import sha256
 import json
+import re
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from flask import Blueprint, abort, jsonify, render_template, request, send_file
-from PIL import Image, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 
 from .comparison import compare
 from .dataset_specs import DATASETS
@@ -158,6 +159,8 @@ def workbench_blueprint(settings, history):
         limit, offset = _page()
         if request.args.get("status") and request.args["status"] not in STATUSES:
             raise ValueError("Unknown run status")
+        if request.args.get("purpose") and request.args["purpose"] not in {"evaluation", "acceptance", "historical"}:
+            raise ValueError("Unknown run purpose")
         records, more = history.list_runs(request.args, limit=limit, offset=offset)
         return jsonify(runs=[run_item(source, row) for source, row in records],
                        sources=list(history.roots), has_more=more)
@@ -174,6 +177,23 @@ def workbench_blueprint(settings, history):
         rows = [row for row in active.csv_rows("samples") if all(row[key] == value for key, value in filters)]
         return jsonify(samples=rows[offset:offset + limit], total=len(rows))
 
+    @routes.get("/api/runs/<run_id>/distribution")
+    def distribution(run_id):
+        active = review(run_id)
+        metric = request.args.get("metric", "")
+        condition = request.args.get("condition", "")
+        return jsonify(active.distribution(metric, condition))
+
+    @routes.get("/api/runs/<run_id>/pr-curve")
+    def pr_curve(run_id):
+        active = review(run_id)
+        try:
+            class_id = int(request.args.get("class_id", "-1"))
+            threshold = float(request.args.get("iou_threshold", "0.5"))
+        except ValueError as error:
+            raise ReviewError("curve_query", "类别编号或 IoU 阈值无效", 422) from error
+        return jsonify(active.pr_curve(class_id, threshold))
+
     @routes.get("/api/runs/<run_id>/evidence")
     def evidence(run_id):
         return jsonify(review(run_id).evidence(request.args.get("sample_key", "")))
@@ -186,6 +206,8 @@ def workbench_blueprint(settings, history):
         raw = active.asset(sample, kind)
         if kind == "detections" or (kind == "label" and "boxes" in sample["label"]):
             response = jsonify(active.boxes(raw, sample, predictions=kind == "detections"))
+            if kind == "detections" and request.args.get("download") == "1":
+                response.headers["Content-Disposition"] = f'attachment; filename="{run_id}-predictions.json"'
         else:
             protocol = active.snapshot.get("task_protocol") or {}
             palette = None
@@ -193,8 +215,67 @@ def workbench_blueprint(settings, history):
                 palette = class_palette(protocol)
                 if not palette:
                     raise ReviewError("mask_protocol_missing", "掩码类别协议不可用", 422)
-            response = send_file(BytesIO(image_bytes(raw, palette=palette, ignore=protocol.get("ignore_ids", []))),
-                                 mimetype="image/png", max_age=0)
+            if kind == "segmentation_mask" and request.args.get("format") == "id":
+                try:
+                    with Image.open(BytesIO(raw)) as image:
+                        if image.format != "PNG" or image.mode not in ("L", "P"):
+                            raise ReviewError("invalid_mask", "预测掩码不是单通道 PNG", 422)
+                        output = Image.frombytes("L", image.size, image.tobytes())
+                        encoded = BytesIO()
+                        output.save(encoded, format="PNG")
+                except (OSError, Image.DecompressionBombError) as error:
+                    raise ReviewError("invalid_mask", "预测掩码无法解码", 422) from error
+                response = send_file(BytesIO(encoded.getvalue()), mimetype="image/png", max_age=0,
+                                     as_attachment=request.args.get("download") == "1",
+                                     download_name=f"{run_id}-mask-id.png")
+            else:
+                response = send_file(BytesIO(image_bytes(raw, palette=palette, ignore=protocol.get("ignore_ids", []))),
+                                     mimetype="image/png", max_age=0)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @routes.get("/api/runs/<run_id>/assets/overlay")
+    def overlay(run_id):
+        active = review(run_id)
+        sample = active.sample(request.args.get("sample_key", ""))
+        detail = active.evidence(sample["sample_key"])
+        protocol = active.snapshot.get("task_protocol") or {}
+        if detail["task"] == "detection":
+            try:
+                fused = Image.open(BytesIO(active.asset(sample, "fused_image"))).convert("RGB")
+                draw = ImageDraw.Draw(fused)
+                for box in active.boxes(active.asset(sample, "label"), sample, predictions=False):
+                    draw.rectangle(tuple(box["xyxy"]), outline="#23c58b", width=max(2, fused.width // 500))
+                for box in active.boxes(active.asset(sample, "detections"), sample, predictions=True):
+                    coordinates = tuple(box["xyxy"])
+                    draw.rectangle(coordinates, outline="#ff655b", width=max(2, fused.width // 500))
+                    score = box.get("score")
+                    draw.text((coordinates[0], coordinates[1]),
+                              f"{protocol['classes'][box['class_id']]} {score:.3f}", fill="#ff655b")
+                output = BytesIO()
+                fused.save(output, format="PNG")
+            except (KeyError, OSError, UnidentifiedImageError, Image.DecompressionBombError) as error:
+                raise ReviewError("overlay_invalid", "无法生成检测框叠加图", 422) from error
+        elif detail["task"] == "segmentation":
+            base = Image.open(BytesIO(active.asset(sample, "fused_image"))).convert("RGBA")
+            colored = Image.open(BytesIO(image_bytes(
+                active.asset(sample, "segmentation_mask"), palette=class_palette(protocol),
+                ignore=protocol.get("ignore_ids", ()),
+            ))).convert("RGBA")
+            alpha = colored.getchannel("A").point(lambda value: round(value * 112 / 255))
+            colored.putalpha(alpha)
+            try:
+                result = Image.alpha_composite(base, colored).convert("RGB")
+                output = BytesIO()
+                result.save(output, format="PNG")
+            except (OSError, ValueError) as error:
+                raise ReviewError("overlay_invalid", "无法生成分割叠加图", 422) from error
+        else:
+            raise ReviewError("overlay_unavailable", "该运行没有检测或分割预测", 404)
+        sample_hash = sha256(sample["sample_key"].encode("utf-8")).hexdigest()[:12]
+        response = send_file(BytesIO(output.getvalue()), mimetype="image/png", max_age=0,
+                             as_attachment=True, download_name=f"{run_id}-{sample_hash}-overlay.png")
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Cache-Control"] = "no-store"
         return response

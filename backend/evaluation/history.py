@@ -13,13 +13,13 @@ from .run_store import models, runs
 
 
 STATUSES = ("QUEUED", "RUNNING", "SUCCEEDED", "PARTIAL", "FAILED")
-SUMMARY_FIELDS = ("id", "status", "created_at", "updated_at", "result", "snapshot")
+SUMMARY_FIELDS = ("id", "status", "created_at", "updated_at", "result", "snapshot", "progress")
 
 
 def _decode(row):
     record = dict(row)
-    for key in ("snapshot", "result"):
-        if record[key] is not None:
+    for key in ("snapshot", "result", "progress"):
+        if key in record and record[key] is not None:
             record[key] = json.loads(record[key])
     return record
 
@@ -44,19 +44,26 @@ class RunHistory:
             self.roots[name] = root
 
     def read(self, source, where="", params=(), *, upper=None):
-        fields = ", ".join(SUMMARY_FIELDS)
-        statement = f"SELECT {fields} FROM runs {where} ORDER BY created_at DESC, id DESC"
-        if upper is not None:
-            statement += " LIMIT ?"
-            params = (*params, upper)
         if source == "main":
             with self.store.engine.connect() as connection:
+                columns = {row["name"] for row in connection.exec_driver_sql("PRAGMA table_info(runs)").mappings()}
+                fields = ", ".join(field for field in SUMMARY_FIELDS if field in columns)
+                statement = f"SELECT {fields} FROM runs {where} ORDER BY created_at DESC, id DESC"
+                if upper is not None:
+                    statement += " LIMIT ?"
+                    params = (*params, upper)
                 rows = connection.exec_driver_sql(statement, params).mappings().all()
                 return [_decode(row) for row in rows]
         # The archive may use WAL. Never run schema initialization or set its journal mode.
         database = self.roots[source] / "runs.sqlite3"
         with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
             connection.row_factory = sqlite3.Row
+            columns = {row["name"] for row in connection.execute("PRAGMA table_info(runs)")}
+            fields = ", ".join(field for field in SUMMARY_FIELDS if field in columns)
+            statement = f"SELECT {fields} FROM runs {where} ORDER BY created_at DESC, id DESC"
+            if upper is not None:
+                statement += " LIMIT ?"
+                params = (*params, upper)
             return [_decode(row) for row in connection.execute(statement, params)]
 
     def get(self, source, run_id):
@@ -71,7 +78,8 @@ class RunHistory:
         if source and source not in self.roots:
             raise RunInputError("Unknown history source")
         expressions = {"dataset_id": "json_extract(snapshot, '$.dataset_id')",
-                       "model_id": "json_extract(snapshot, '$.model_id')", "status": "status"}
+                       "model_id": "json_extract(snapshot, '$.model_id')", "status": "status",
+                       "purpose": "COALESCE(json_extract(snapshot, '$.purpose'), 'historical')"}
         where, values = [], []
         for key, field in expressions.items():
             if filters.get(key):
@@ -101,4 +109,5 @@ def run_item(source, record):
         "condition": snapshot.get("condition"), "model_id": snapshot["model_id"],
         "model_name": snapshot["model"]["name"], "device": snapshot["device"],
         "planned_count": len(snapshot["samples"]), "task_protocol": snapshot.get("task_protocol"),
+        "purpose": snapshot.get("purpose", "historical"), "progress": record.get("progress"),
     }

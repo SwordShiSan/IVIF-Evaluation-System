@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { ArrowDown, ArrowUp, GitCompareArrows, X } from 'lucide-vue-next'
+import { ArrowDown, ArrowUp, Download, GitCompareArrows, X } from 'lucide-vue-next'
 import { api, datasetsName, errorText, familyName, metricName, number, post, query, runPath, sourceName, statusName, taskName, weightName } from '../lib'
 import type { ComparedRun, Dataset, Metric, Run, RunPage } from '../lib'
 
@@ -71,6 +71,25 @@ async function compare() {
   } catch (cause) { if (signature === selectionKey.value) error.value = errorText(cause) }
   finally { busy.value = false }
 }
+function downloadCsv() {
+  if (!result.value) return
+  const escape = (value: unknown) => '"' + String(value ?? '').replaceAll('"', '""') + '"'
+  const header = ['运行 ID', '来源', '模型', '数据集', '范围', '条件', '指标', '分数',
+    '成功数', '计划数', '任务路径', '权重来源', '权重 SHA-256', '组内排名', '比较组',
+    '不可比原因', '对照说明']
+  const rows = result.value.runs.map(row => [
+    row.id, sourceName(row.source), row.model_name, datasetsName[row.dataset_id] || row.dataset_id,
+    row.scope, row.condition, metricName(selectedMetric.value), row.row?.mean,
+    row.row?.success_count, row.row?.planned_count, taskName(row.task_protocol),
+    weightName(row.task_protocol), row.task_protocol?.weight_sha256 || '', row.rank,
+    row.group, row.reason, row.comparisons.map(item => item.id.slice(0, 8) + ': ' + item.reason).join('；'),
+  ].map(escape).join(','))
+  const blob = new Blob(['\ufeff' + [header.map(escape).join(','), ...rows].join('\r\n')], { type: 'text/csv;charset=utf-8' })
+  const href = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = href; link.download = 'run-comparison-' + selectedMetric.value + '.csv'; link.click()
+  setTimeout(() => URL.revokeObjectURL(href), 1000)
+}
 </script>
 
 <template>
@@ -107,7 +126,7 @@ async function compare() {
     <div class="section-heading table-padding"><div>
       <h2>{{ metricName(selectedMetric) }} <small class="muted">{{ condition || '总体' }}</small></h2>
       <p class="direction"><component :is="result.higher_better ? ArrowUp : ArrowDown" :size="15"/> {{ result.higher_better ? '越高越好' : '越低越好' }} <span v-if="selectedMetricInfo">· {{ familyName[selectedMetricInfo.family] }}</span></p>
-    </div></div>
+    </div><button class="button outline push" @click="downloadCsv"><Download :size="16"/> 下载比较 CSV</button></div>
     <div class="table-scroll"><table><thead><tr><th>运行</th><th>分数</th><th>成功 / 计划</th><th>任务与权重</th><th>组内排名</th><th>比较说明</th></tr></thead>
       <tbody><tr v-for="row in result.runs" :key="key(row)">
         <td><RouterLink class="table-title" :to="runPath(row)">{{ row.model_name }}</RouterLink><small>{{ datasetsName[row.dataset_id] }} · {{ sourceName(row.source) }} · {{ row.id.slice(0, 8) }}</small></td>

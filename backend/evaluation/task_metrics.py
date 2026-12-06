@@ -148,12 +148,15 @@ def detection_summary(matches: Sequence[DetectionMatches], classes: Sequence[str
         targets = np.concatenate([sample.target_classes for sample in matches])
     else:
         predicted_classes = targets = np.empty(0, dtype=np.int64)
+        scores = np.empty(0, dtype=np.float32)
         correct = np.empty((0, len(IOU_THRESHOLDS)), dtype=bool)
 
     class_rows = []
+    pr_curves = []
     evaluated_classes = []
     for class_id, class_name in enumerate(classes):
         selected = correct[predicted_classes == class_id]
+        selected_scores = scores[predicted_classes == class_id]
         target_count = int(np.count_nonzero(targets == class_id))
         tp = int(np.count_nonzero(selected[:, 0]))
         ap = _average_precision(selected, target_count) if target_count else None
@@ -165,6 +168,17 @@ def detection_summary(matches: Sequence[DetectionMatches], classes: Sequence[str
             "ap50_95": float(ap.mean()) if ap is not None else None,
         }
         class_rows.append(row)
+        if target_count:
+            for column, threshold in enumerate(IOU_THRESHOLDS):
+                true_positives = selected[:, column].cumsum()
+                ranks = np.arange(1, len(selected) + 1)
+                precisions = true_positives / ranks if len(ranks) else np.empty(0)
+                recalls = true_positives / target_count
+                pr_curves.extend({
+                    "class_id": class_id, "class_name": class_name, "iou_threshold": threshold,
+                    "rank": int(rank), "score": float(score), "precision": float(precision),
+                    "recall": float(recall),
+                } for rank, score, precision, recall in zip(ranks, selected_scores, precisions, recalls))
         if ap is not None:
             evaluated_classes.append(row)
     return {
@@ -173,6 +187,7 @@ def detection_summary(matches: Sequence[DetectionMatches], classes: Sequence[str
         "iou_thresholds": list(IOU_THRESHOLDS),
         "target_count": len(targets), "prediction_count": len(predicted_classes),
         "class_rows": class_rows,
+        "pr_curves": pr_curves,
     }
 
 

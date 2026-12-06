@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { Crosshair, ImageOff, Minus, Plus, RotateCcw } from 'lucide-vue-next'
+import { Crosshair, Download, ImageOff, Minus, Plus, RotateCcw } from 'lucide-vue-next'
 import { metricName, number, runApi, statusName } from '../lib'
 import type { Box, Evidence, Run } from '../lib'
 
@@ -12,13 +12,17 @@ const y = ref(0)
 const showTargets = ref(true)
 const showPredictions = ref(true)
 const markMatches = ref(false)
+const minConfidence = ref(0)
 const mask = ref<'none' | 'segmentation_mask' | 'label'>('segmentation_mask')
 const opacity = ref(.50)
 let pointer: { id: number; x: number; y: number } | null = null
 const broken = ref<Record<string, boolean>>({})
-const source = (kind: string) => runApi(props.run, '/assets/' + kind, { sample_key: props.evidence.sample_key })
+const source = (kind: string, extra: Record<string, string | number> = {}) =>
+  runApi(props.run, '/assets/' + kind, { sample_key: props.evidence.sample_key, ...extra })
 const has = (kind: string) => props.evidence.assets[kind]?.status === 'ok' && !broken.value[kind]
 const visibleMask = computed(() => mask.value !== 'none' && has(mask.value) ? mask.value : null)
+const visiblePredictions = computed(() => props.evidence.predictions
+  .map((box, index) => ({ box, index })).filter(item => (item.box.score ?? 0) >= minConfidence.value))
 const transform = computed(() => `translate(${x.value * 100}%, ${y.value * 100}%) scale(${zoom.value})`)
 const matches = computed(() => props.evidence.matches.reduce((counts, item) => {
   counts[item.status] = (counts[item.status] || 0) + 1
@@ -97,8 +101,8 @@ function rect(box: Box) {
                 </div>
               </template>
               <template v-if="showPredictions">
-                <div v-for="(box, index) in evidence.predictions" :key="'p' + index" class="box prediction" :style="rect(box)">
-                  <span v-if="markMatches">{{ predictedMatch[index] || '预测' }} · {{ evidence.classes[box.class_id] || box.class_id }}</span>
+              <div v-for="item in visiblePredictions" :key="'p' + item.index" class="box prediction" :style="rect(item.box)">
+                  <span v-if="markMatches">{{ predictedMatch[item.index] || '预测' }} · {{ evidence.classes[item.box.class_id] || item.box.class_id }} · {{ (item.box.score || 0).toFixed(3) }}</span>
                 </div>
               </template>
             </template>
@@ -112,7 +116,10 @@ function rect(box: Box) {
     <label class="check-line truth-label"><input type="checkbox" v-model="showTargets"> 真值框 · {{ evidence.targets.length }}</label>
     <label class="check-line prediction-label"><input type="checkbox" v-model="showPredictions"> 预测框 · {{ evidence.predictions.length }}</label>
     <label class="check-line"><input type="checkbox" v-model="markMatches"> 标记 TP / FP / FN</label>
+    <label class="confidence-filter">置信度 ≥ {{ minConfidence.toFixed(2) }}<input v-model.number="minConfidence" type="range" min="0" max="1" step=".05"></label>
     <span class="tag">TP {{ matches.tp || 0 }} · FP {{ matches.fp || 0 }} · FN {{ matches.fn || 0 }}</span>
+    <a class="button outline" :href="source('detections', { download: 1 })"><Download :size="15"/> 预测 JSON</a>
+    <a class="button outline" :href="source('overlay')"><Download :size="15"/> 原尺寸叠框图</a>
     <span v-if="!has('label')" class="muted small">真值框 · {{ evidence.assets.label?.error || '不可用' }}</span>
     <span v-if="!has('detections')" class="muted small">预测框 · {{ evidence.assets.detections?.error || '不可用' }}</span>
   </div>
@@ -129,6 +136,11 @@ function rect(box: Box) {
     <details><summary>类别图例</summary><div class="inline-tags">
       <span v-for="(name, index) in evidence.classes" :key="index" class="tag"><i class="color-dot" :style="{ background: evidence.palette[index] }"/>{{ index }} · {{ name }}</span>
     </div></details>
+    <div class="toolbar overlay-toolbar">
+      <a class="button outline" :href="source('segmentation_mask', { format: 'id', download: 1 })"><Download :size="15"/> 原始 ID 掩码</a>
+      <a class="button outline" :href="source('overlay')"><Download :size="15"/> 融合图叠加图</a>
+      <span class="muted small">预测文件保留原始像素尺寸与类别编号。</span>
+    </div>
   </template>
   <details class="sample-score-detail"><summary>该样本的指标状态</summary>
     <div class="table-scroll"><table><thead><tr><th>指标</th><th>分数</th><th>状态</th><th>原因</th></tr></thead>

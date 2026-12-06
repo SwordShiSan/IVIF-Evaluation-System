@@ -31,6 +31,7 @@ runs = Table(
     Column("lease_expires_at", String),
     Column("attempt_started_at", String),
     Column("last_error", String),
+    Column("progress", JSON),
 )
 
 
@@ -58,7 +59,7 @@ class RunStore:
             for name, declaration in (
                 ("attempt_count", "INTEGER NOT NULL DEFAULT 0"), ("worker_id", "VARCHAR"),
                 ("lease_token", "VARCHAR"), ("lease_expires_at", "VARCHAR"),
-                ("attempt_started_at", "VARCHAR"), ("last_error", "VARCHAR"),
+                ("attempt_started_at", "VARCHAR"), ("last_error", "VARCHAR"), ("progress", "JSON"),
             ):
                 if name not in existing:
                     connection.exec_driver_sql(f"ALTER TABLE runs ADD COLUMN {name} {declaration}")
@@ -121,6 +122,15 @@ class RunStore:
                 runs.c.id == run_id, runs.c.status == "RUNNING", runs.c.lease_token == lease_token,
             ).values(lease_expires_at=(timestamp + timedelta(seconds=lease_seconds)).isoformat(),
                      updated_at=timestamp.isoformat()))
+            return result.rowcount == 1
+
+    def set_progress(self, run_id, lease_token, progress):
+        """Persist progress only while this attempt still owns the active lease."""
+        timestamp = now()
+        with self.engine.begin() as connection:
+            result = connection.execute(runs.update().where(
+                runs.c.id == run_id, runs.c.status == "RUNNING", runs.c.lease_token == lease_token,
+            ).values(progress=progress, updated_at=timestamp))
             return result.rowcount == 1
 
     def release_for_retry(self, run_id, lease_token, error, *, max_attempts=2):
