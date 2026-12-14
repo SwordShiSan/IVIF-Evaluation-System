@@ -83,6 +83,10 @@
 
 ## 2026-12-14 训练来源与登录弹窗收尾
 
-修复提交 `2bcb50b` 已推送 GitHub `main` 并部署到 NAS `deployment/releases/workbench-training-auth-2bcb50b-2026-12-14-r1`。`deployment/current` 已切换，旧 r19 和数据发布链接保留；三节点 Web/worker 重启后均为 `RUNNING`，Bearer 与 CORS 预检、Basic 登录、健康接口和页面响应均通过。失效跨节点 token 不再返回会触发浏览器弹窗的 Basic challenge。
+第一次修复发布 `2bcb50b` 后，用户仍报告页面出现 “Node access token expired or invalid”。本轮补上稳定错误码以及前端刷新节点配置、仅重试一次的处理，最终修复提交 `004b975` 已推送 GitHub `main` 并部署到 NAS `deployment/releases/workbench-token-training-004b975-2026-12-14-r1`。部署包 SHA-256：`5bbaebbc10933ecbddc33c90e7954cd39f8888d5e14300a1c01b2651747677e4`；`deployment/current` 已切换，上一发布和数据链接保留。
 
-生产六个模型包中五个带权重包按用户确认的训练集和融合/下游角色，以 checkpoint SHA-256 绑定训练声明；三种默认下游模型标记为以融合图像为输入的基准权重。训练来源不限制评测或相同测试协议下的比较，未声明划分时如实显示“划分待确认”。Pixel average 显示为“无需训练”。训练来源也进入运行详情和离线 HTML 报告。详见[训练来源与校园网认证收尾记录](TRAINING-PROVENANCE-AND-CAMPUS-AUTH.md)。
+生产六个模型包中五个带权重包按用户确认的训练集和融合/下游角色，以 checkpoint SHA-256 绑定训练声明；三种默认下游模型标记为以融合图像为输入的基准权重。训练来源不限制评测或相同测试协议下的比较，未声明划分时如实显示“划分待确认”。Pixel average 显示为“无需训练”。训练来源也进入运行详情和离线 HTML 报告。
+
+部署前共享评测队列为空。三节点 Web、CPU worker 和健康 GPU worker 均为 `RUNNING`，认证后的 `/api/health/ready` 均为 HTTP 200/ready。生产 API 返回的训练映射为 AdaFusion—DDL-12，MTFusion—M3FD/FMB/RGBT-CC，M3FD YOLO/FMB SegFormer/MSRS SegFormer 分别绑定对应数据集，角色为下游基准且输入域为融合图像；没有填写用户未确认的 train/val split。
+
+复测时三节点上的失效 Bearer 均返回 HTTP 403 JSON `node_token_invalid`，没有 `WWW-Authenticate`；本地 SSH 转发端口 18080、18081、18082 均可请求到 readiness，`/new` 在演示凭据下返回 HTTP 200。前端 Playwright 回归覆盖“旧 token → 刷新配置 → 新 token 重试”，两项前端回归通过。真实 Chromium headless 冒烟没有启动，因为本机 Playwright 浏览器二进制未安装；本轮不声称完成人工 Edge 目视验收。详细证据见[训练来源与校园网认证收尾记录](TRAINING-PROVENANCE-AND-CAMPUS-AUTH.md)和[全阶段检查](PROJECT-STAGE-REVIEW.md)。

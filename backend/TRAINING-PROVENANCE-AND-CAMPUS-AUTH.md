@@ -62,3 +62,12 @@
 节点认证返回 `403` 时，现在附带稳定的 `node_token_invalid` code。浏览器端只对这个 code 刷新工作台节点配置，并在请求体可重放时使用新 token 重试一次；其他 403、错误来源和不可重放请求不会刷新重试。失效 Bearer 仍不带 `WWW-Authenticate`，因此不会触发 Basic 登录弹窗。Playwright 回归已模拟旧 token → 刷新配置 → 新 token 请求成功；生产发布和三节点现场 API 核验结果由本节后续补记。
 
 运行详情启动时还会等待初次节点目录读取，避免页面首屏在节点映射尚未加载时误报“未知评测节点”。设备状态面板对初始化期间缺少 telemetry 的节点安全显示等待状态。
+
+## 2026-12-14 最终生产验收（004b975）
+
+- GitHub `main` 当前包含提交 `004b975`。部署包 SHA-256 为 `5bbaebbc10933ecbddc33c90e7954cd39f8888d5e14300a1c01b2651747677e4`；NAS `deployment/current` 指向 `workbench-token-training-004b975-2026-12-14-r1`。旧版保留，数据和状态目录未更动。
+- 发布前共享队列的运行项和排队项均为空。发布后三台服务器的 Web、CPU worker 和健康 GPU worker 均为 `RUNNING`，认证 readiness 均为 HTTP 200/ready。
+- 生产 `/api/model-packages` 返回 AdaFusion 训练数据集 `ddl-12`；MTFusion 为 `m3fd`、`fmb`、`rgbt-cc`；YOLO/SegFormer 三个默认下游包的训练数据集分别为 `m3fd`、`fmb`、`msrs`，并返回角色 `downstream_baseline`、输入域 `fused_image`。Pixel average 为 `untrained`。没有用户确认的 train/val 划分一律不推测。
+- 分别向 10358、10343、10354 的 `/api/devices` 发送无效测试 Bearer，均返回 `403`、`node_token_invalid`，且没有 `WWW-Authenticate` header。该行为不会重新触发浏览器 Basic 登录框；前端 Playwright 回归已覆盖过期 token → 重新取配置 → 新 token 成功重试。
+- 本机 18080、18081、18082 三个 SSH 转发端口均返回认证 readiness `200/ready`；主节点 `/new` 带演示凭据为 HTTP 200。登录凭据仍为 `lailihao` / `lailihao`。Headless 浏览器本机 smoke 因未安装 Playwright 浏览器二进制没有启动；本轮因此只声明 API、真实隧道端口和 UI 回归通过，不声明本次人工 Edge 目视验收。
+- 本轮回归：后端 `unittest` **194 项通过**，前端 `npm run build` 通过，Playwright 页面选择及结果包回归 **2 项通过**。没有提交新的评测运行。

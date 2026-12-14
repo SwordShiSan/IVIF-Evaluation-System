@@ -128,6 +128,15 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:18080 <SSH别名
 - **恢复说明：** 切换脚本 `deployment/validation/stage2-catalog-20261213/code/cutover_stage2_datasets_r2.sh` 在发布过程中失败时会自动切回 r1 并只撤销本次添加的数据目录行。发布后如需人工回退，先确认队列空闲，停止 `deployment/current/backend/scripts/campus_service.sh`，将 `current-data` 原子切回数据 r1，再用同目录 `merge_stage2_datasets_r2.py` 设置 `IVIF_CATALOG_PROMOTION_MODE=rollback` 精确移除本次添加的 5 行，最后启动并核验服务。**不要在新版本已经产生运行后直接覆盖生产 SQLite**；备份用于灾难恢复，日常回退应保留之后新增的运行历史。
 - **运行范围：** 新目录发布复用了已做过的来源清洗、全量清单核对和隔离指标验收，没有为每个数据集重跑模型。TNO、VIFB、RoadScene、AIRST-CS、NII-CU MAPD 已有隔离 18 项全范围结果；FLC-Rural 完成了生产 API 和 Pixel Average 真实 CPU 单样本 18 项 smoke。样本可选范围不等于每个算法已完成整集评测。
 
+## 2026-12-14 训练来源与过期节点 token 修复（004b975）
+
+- **版本与数据安全：** 代码 `004b975` 已推送 `main`，发布包 SHA-256 为 `5bbaebbc10933ecbddc33c90e7954cd39f8888d5e14300a1c01b2651747677e4`。通过 SSH 上传至 NAS `deployment/releases/workbench-token-training-004b975-2026-12-14-r1`，服务器摘要匹配后解包，并原子切换 `deployment/current`。数据链接、模型、权重、状态库、历史运行目录和缓存未改动；旧代码发布仍保留。
+- **切换安全：** 发布前通过 `/api/runs?status=RUNNING` 与 `QUEUED` 确认共享队列为空。切换后 10358、10343、10354 上 Web、CPU worker 与健康 GPU workers 均为 `RUNNING`；三节点认证 readiness 返回 HTTP 200/ready。
+- **训练声明：** 生产目录返回 AdaFusion—DDL-12、MTFusion—M3FD/FMB/RGBT-CC；M3FD YOLO、FMB SegFormer、MSRS SegFormer 分别绑定对应训练数据，角色标记 `downstream_baseline`、输入域 `fused_image`。没有提供训练划分的包保持 `split=null`；Pixel average 继续标记 `untrained`。
+- **令牌回归：** 对三节点分别发送已失效测试 Bearer，均收到 HTTP 403、JSON code `node_token_invalid`，响应没有 `WWW-Authenticate`。前端只对该错误码刷新节点配置并重试一次；Playwright 的旧 token → 新 token 重试回归通过。常规未认证网页保留 Basic 首次访问挑战，带演示凭据访问 `/new` 返回 HTTP 200。
+- **校园隧道：** 本机 18080、18081、18082 分别转发到 10358、10343、10354；三端 readiness 均返回 HTTP 200/ready。部署页 HTTP GET 成功。无头浏览器本地 smoke 未能启动，因本机没有 Playwright Chromium 二进制；不把端口检查说成人工浏览器目视检查。
+- **无推理改动：** 队列确认为空后未提交新评测；此次只执行健康、认证、目录与模型声明 API 检查。
+
 ## 2026-12-06 测试模型登记与记录清理
 
 - **融合模型：** 工作台可选融合模型现为 AdaFusion、MTFusion、Pixel average，共 3 项。注销了重复小写登记 `adafusion` 和一次性登记“像素平均 · 工作台验收”。这两条登记与保留模型共用 `adafusion`、`pixel_average` 包，因此没有删除 NAS 上的共享代码和权重文件。
