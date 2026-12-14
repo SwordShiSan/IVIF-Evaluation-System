@@ -37,6 +37,7 @@
 
 - SegMiF：缺 `Mask2_*` 数据和生成协议。
 - FLC-Rural 全量 CPU 指标：worker 仍在运行。
+- AI 导入型模型需要 Bubblewrap 隔离；本次节点能力检查只有 10358 支持 `ai_sandbox`，所以这类模型目前只可选 10358 的兼容 GPU，系统不会绕过隔离策略。
 - 三名新用户无指导易用性观察：需要真实参与者。
 - Edge 人工校园网目视：headless Chrome 已通过，但没有独立 Edge 人工检查。
 - KAIST 约 36 GB 全量包按用户容量要求跳过；BTIFD test 映射未核实。
