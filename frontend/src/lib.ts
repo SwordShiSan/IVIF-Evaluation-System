@@ -1,4 +1,6 @@
-export type Status = 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'PARTIAL' | 'FAILED'
+import { fleetNodeForUrl, fleetNodes, fleetPrimaryNode, nodeUrl, pollFleet } from './fleet'
+
+export type Status = 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'PARTIAL' | 'FAILED' | 'CANCELLED'
 export type Family = 'fusion' | 'iqa' | 'detection' | 'segmentation'
 
 export interface Metric {
@@ -20,6 +22,7 @@ export interface Scope {
 export interface Dataset {
   deployed_only?: boolean
   dataset_id: string
+  dataset_name?: string
   dataset_version: string
   default_scope: string
   manifest_sha256: string
@@ -37,6 +40,7 @@ export interface SampleRef {
 export interface Model {
   model_id: string
   name: string
+  package?: string
   kind?: 'detection' | 'segmentation'
   code_sha256: string
   weight_sha256: string | null
@@ -63,6 +67,7 @@ export interface Preview {
   manifest_sha256: string
   planned_count: number
   device: string
+  node?: { id: string; label: string; gpu_uuid: string | null; runtime: Record<string, string> }
   task_protocol: Protocol | null
   skipped_metrics: Record<string, string>
   metrics: Metric[]
@@ -70,6 +75,9 @@ export interface Preview {
 
 export interface Run {
   id: string
+  node_id: string
+  node_label?: string
+  execution_node?: { id: string; label: string; gpu_uuid: string | null; runtime: Record<string, string> }
   source: string
   status: Status
   created_at: string
@@ -197,9 +205,49 @@ export interface RunPage {
   has_more: boolean
 }
 
+export async function nodeApi<T>(nodeId: string, path: string, options?: RequestInit): Promise<T> {
+  return api<T>(nodeUrl(nodeId, path), options)
+}
+
+export async function fleetRuns(filters: Record<string, string | number | undefined>, limit: number,
+                                offset: number, nodeId?: string) {
+  if (!fleetNodes.length) await pollFleet()
+  const nodes = fleetNodes.filter(node => node.online && (!nodeId || node.id === nodeId))
+  const pages = await Promise.all(nodes.map(async node => {
+    const runs: Run[] = []
+    let pageOffset = 0
+    let hasMore = true
+    const sources = new Set<string>()
+    while (hasMore && runs.length <= offset + limit) {
+      const result = await nodeApi<RunPage>(node.id, query('/api/runs', {
+        dataset_id: filters.dataset_id as string | undefined,
+        model_id: filters.model_id as string | undefined,
+        status: filters.status as string | undefined,
+        purpose: filters.purpose as string | undefined,
+        limit: 100, offset: pageOffset,
+      }))
+      runs.push(...result.runs)
+      result.sources.forEach(source => sources.add(source))
+      pageOffset += result.runs.length
+      hasMore = result.has_more && result.runs.length > 0
+    }
+    return { node, runs, sources: [...sources], hasMore }
+  }))
+  const combined = pages.flatMap(({ node, runs }) => runs.map(run => ({
+    ...run, node_id: node.id, node_label: node.label,
+  }))).sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id))
+  return {
+    runs: combined.slice(offset, offset + limit),
+    sources: [...new Set(pages.flatMap(({ sources }) => sources))],
+    has_more: combined.length > offset + limit || pages.some(page => page.hasMore),
+  } satisfies RunPage
+}
+
 export interface ComparedRun {
   id: string
   source: string
+  node_id: string
+  node_label?: string
   model_name: string
   dataset_id: string
   scope: string
@@ -209,7 +257,7 @@ export interface ComparedRun {
   rank: number | null
   group: string | null
   reason: string | null
-  comparisons: { id: string; source: string; reason: string }[]
+  comparisons: { id: string; source: string; node_id?: string; reason: string }[]
 }
 
 export class ApiError extends Error {
@@ -219,12 +267,26 @@ export class ApiError extends Error {
 }
 
 export async function send(url: string, options?: RequestInit) {
-  const response = await fetch(url, options)
+  const target = new URL(url, window.location.origin)
+  const node = fleetNodeForUrl(target.toString())
+  const headers = new Headers(options?.headers)
+  if (node?.token) headers.set('Authorization', `Bearer ${node.token}`)
+  const response = await fetch(target.toString(), { ...options, headers, credentials: 'same-origin' })
   if (!response.ok) {
     const details = await response.json().catch(() => ({}))
     throw new ApiError(details.error || `请求失败（${response.status}）`, details)
   }
   return response
+}
+
+export async function downloadResource(url: string, filename: string) {
+  const response = await send(url)
+  const href = URL.createObjectURL(await response.blob())
+  const link = document.createElement('a')
+  link.href = href
+  link.download = filename
+  link.click()
+  setTimeout(() => URL.revokeObjectURL(href), 1000)
 }
 
 export async function api<T>(url: string, options?: RequestInit): Promise<T> {
@@ -243,17 +305,23 @@ export function query(path: string, filters: Record<string, string | number | un
   return params.size ? `${path}?${params.toString()}` : path
 }
 
-export function runApi(run: Pick<Run, 'id' | 'source'>, suffix = '', filters = {}) {
-  return query(`/api/runs/${encodeURIComponent(run.id)}${suffix}`, { source: run.source, ...filters })
+export function runApi(run: Pick<Run, 'id' | 'source'> & { node_id?: string }, suffix = '',
+                       filters: Record<string, string | number | undefined> = {}) {
+  const nodeId = run.node_id || fleetPrimaryNode.id
+  return query(nodeUrl(nodeId, `/api/runs/${encodeURIComponent(run.id)}${suffix}`), { source: run.source, ...filters })
 }
 
-export const runPath = (run: Pick<Run, 'id' | 'source'>) => `/runs/${run.source}/${run.id}`
+export const runPath = (run: Pick<Run, 'id' | 'source'> & { node_id?: string }) =>
+  `/runs/${encodeURIComponent(run.node_id || fleetPrimaryNode.id)}/${encodeURIComponent(run.source)}/${run.id}`
 export const statusName: Record<string, string> = {
-  QUEUED: '排队中', RUNNING: '执行中', SUCCEEDED: '已完成', PARTIAL: '部分完成', FAILED: '失败',
+  QUEUED: '排队中', RUNNING: '执行中', SUCCEEDED: '已完成', PARTIAL: '部分完成', FAILED: '失败', CANCELLED: '已取消',
   ok: '成功', failed: '失败', undefined: '未定义', positive_infinity: '正无穷', negative_infinity: '负无穷',
 }
 export const familyName: Record<Family, string> = { fusion: '融合指标', iqa: '图像质量', detection: '目标检测', segmentation: '语义分割' }
 export const datasetsName: Record<string, string> = { m3fd: 'M3FD', llvip: 'LLVIP', fmb: 'FMB', msrs: 'MSRS', 'ddl-12': 'DDL-12' }
+export function rememberDatasetNames(items: { dataset_id: string; dataset_name?: string }[]) {
+  for (const item of items) if (item.dataset_name) datasetsName[item.dataset_id] = item.dataset_name
+}
 export const metricName = (id: string) => ({ map50: 'mAP@0.50', map50_95: 'mAP@0.50:0.95', miou: 'mIoU', qabf: 'Qabf' })[id] || id.toUpperCase()
 export const sourceName = (value: string) => value === 'main' ? '主目录' : value
 export const taskName = (p: Protocol | null) => p?.source === 'native' ? '原生输出' : p?.source === 'cascade' ? '级联评测' : '融合与 IQA'

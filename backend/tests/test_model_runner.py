@@ -1,7 +1,9 @@
 from hashlib import sha256
 import json
 import os
+import subprocess
 from pathlib import Path
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
@@ -9,7 +11,8 @@ from unittest.mock import patch
 from PIL import Image
 
 from evaluation.model_runner import (
-    RunnerError, configured_timeout, describe_model, infer_model, sample_seed, validate_description,
+    RunnerError, configured_timeout, cuda_device_inventory, describe_model, infer_model, probe_device, sample_seed,
+    validate_description,
 )
 from evaluation.model_stage_adafusion import DEVICE_AWARE, MODEL_FILES, ORIGINAL, stage
 
@@ -44,6 +47,13 @@ class ModelRunnerTests(unittest.TestCase):
         with patch("evaluation.model_runner._docker_run", side_effect=container):
             with self.assertRaisesRegex(RunnerError, "supported inputs and artifacts"):
                 describe_model(self.package, "adapter.py", "runtime")
+
+    def test_invalid_description_reports_a_bounded_schema_summary(self):
+        with self.assertRaisesRegex(RunnerError, '"contexts"') as raised:
+            validate_description({"contexts": [{"id": "native", "inputs": ["thermal"],
+                                                 "artifacts": ["fusion"]}]})
+        self.assertIn('"id": "native"', str(raised.exception))
+        self.assertIn('"inputs": ["thermal"]', str(raised.exception))
 
     def test_timeout_configuration_supports_long_runs_and_rejects_invalid_values(self):
         with patch.dict(os.environ, {"IVIF_MODEL_INFERENCE_TIMEOUT_SECONDS": "21600"}):
@@ -98,6 +108,15 @@ class ModelRunnerTests(unittest.TestCase):
                     with self.assertRaises(RunnerError):
                         validate_description({"contexts": [{**context, "classes": []}]})
 
+    def test_invalid_context_explains_noncanonical_dataset_id(self):
+        context = {"id": "m3fd-detection", "dataset_id": "m3fd-detection/m3fd",
+                   "classes": ["People"], "inputs": ["infrared", "visible"],
+                   "artifacts": ["fused_image", "detections"]}
+        with self.assertRaisesRegex(RunnerError, "canonical lowercase ID") as raised:
+            validate_description({"contexts": [context]})
+        self.assertIn("no path separators", str(raised.exception))
+        self.assertIn("m3fd-detection/m3fd", str(raised.exception))
+
     def test_changed_asset_blocks_before_container_start(self):
         request = self.request("one")
         (self.sources / self.asset["path"]).write_bytes(b"different")
@@ -147,6 +166,45 @@ class ModelRunnerTests(unittest.TestCase):
         sample, = result["samples"]
         with Image.open(output / sample["artifacts"]["fused_image"]) as fused:
             self.assertEqual(fused.getpixel((0, 0)), (0, 128, 255))
+
+    def test_trusted_local_cuda_probe_allocates_on_the_requested_device(self):
+        completed = subprocess.CompletedProcess([], 0, "", "")
+        with (patch.dict(os.environ, {"IVIF_RUNNER_MODE": "trusted-local"}),
+              patch("evaluation.model_runner.resolve_runtime_image", return_value="sha256:test"),
+              patch("evaluation.model_runner.subprocess.run", return_value=completed) as run):
+            probe_device("ignored", "cuda:2")
+        command = run.call_args.args[0]
+        self.assertEqual(command[:2], [sys.executable, "-B"])
+        self.assertIn("torch.empty(1, device=device).cpu()", command[3])
+        self.assertEqual(command[-1], "cuda:2")
+        self.assertEqual(run.call_args.kwargs["timeout"], 45)
+
+    def test_trusted_local_cuda_probe_reports_an_unavailable_runtime(self):
+        completed = subprocess.CompletedProcess([], 1, "", "CUDA is unavailable")
+        with (patch.dict(os.environ, {"IVIF_RUNNER_MODE": "trusted-local"}),
+              patch("evaluation.model_runner.resolve_runtime_image", return_value="sha256:test"),
+              patch("evaluation.model_runner.subprocess.run", return_value=completed),
+              self.assertRaisesRegex(RunnerError, "CUDA device cuda:0 is unavailable: CUDA is unavailable")):
+            probe_device("ignored", "cuda:0")
+
+    def test_trusted_local_cuda_probe_has_a_hard_timeout(self):
+        error = subprocess.TimeoutExpired([sys.executable], timeout=2)
+        with (patch.dict(os.environ, {"IVIF_RUNNER_MODE": "trusted-local",
+                                      "IVIF_CUDA_PROBE_TIMEOUT_SECONDS": "2"}),
+              patch("evaluation.model_runner.resolve_runtime_image", return_value="sha256:test"),
+              patch("evaluation.model_runner.subprocess.run", side_effect=error),
+              self.assertRaisesRegex(RunnerError, "cuda:8 probe timed out after 2 seconds")):
+            probe_device("ignored", "cuda:8")
+
+    def test_trusted_local_gpu_inventory_uses_startup_uuid_map(self):
+        configured = "7=GPU-4f7210e2-0fb2-ae2c-d7b4-d0d4db1502a9;8=GPU-7a5327a4-2b2c-b9db-d0d5-075f5f1d6125"
+        with (patch.dict(os.environ, {"IVIF_RUNNER_MODE": "trusted-local",
+                                      "IVIF_GPU_UUID_MAP": configured}),
+              patch("evaluation.model_runner._probe_cuda_devices") as probe):
+            inventory = cuda_device_inventory("ignored")
+        self.assertEqual([item["device"] for item in inventory["healthy"]], ["cuda:7", "cuda:8"])
+        self.assertEqual(inventory["healthy"][1]["gpu_uuid"], "GPU-7a5327a4-2b2c-b9db-d0d5-075f5f1d6125")
+        probe.assert_not_called()
 
     def request(self, *keys):
         return {"seed": 11, "device": "cpu", "artifacts": ["fused_image"], "samples": [

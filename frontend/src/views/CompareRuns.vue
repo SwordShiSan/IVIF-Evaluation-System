@@ -1,10 +1,12 @@
 <script setup lang="ts">
+import AiAnalysis from '../components/AiAnalysis.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, Download, GitCompareArrows, X } from 'lucide-vue-next'
 import MetricViolinPlot from '../components/MetricViolinPlot.vue'
 import type { ViolinSeries } from '../components/MetricViolinPlot.vue'
-import { api, datasetsName, errorText, familyName, metricName, number, post, query, runApi, runPath, sourceName, statusName, taskName, weightName } from '../lib'
+import { api, datasetsName, errorText, familyName, fleetRuns, metricName, number, post, rememberDatasetNames, runApi, runPath, send, sourceName, statusName, taskName, weightName, nodeApi } from '../lib'
 import type { ComparedRun, Dataset, Metric, Run, RunPage, ScoreDistribution } from '../lib'
+import { fleetNodes, nodeLabel } from '../fleet'
 
 const rows = ref<Run[]>([])
 const selected = ref<Run[]>([])
@@ -12,12 +14,11 @@ const selectedMetric = ref('')
 const condition = ref('')
 const dataset = ref('')
 const datasets = ref<Dataset[]>([])
-const sources = ref<string[]>([])
-const source = ref('')
+const nodeId = ref('')
 const offset = ref(0)
 const more = ref(false)
 const metrics = ref<Metric[]>([])
-const result = ref<{ runs: ComparedRun[]; higher_better: boolean } | null>(null)
+const result = ref<{ runs: ComparedRun[]; higher_better: boolean; training_policy?: 'strict' | 'legacy' } | null>(null)
 const violinGroups = ref<{ key: string; label: string; series: ViolinSeries[] }[]>([])
 const violinLoading = ref(false)
 const violinError = ref('')
@@ -25,7 +26,7 @@ const busy = ref(false)
 const loading = ref(true)
 const error = ref('')
 const loadError = ref('')
-const key = (run: Pick<Run, 'source' | 'id'>) => run.source + '/' + run.id
+const key = (run: Pick<Run, 'source' | 'id'> & { node_id?: string }) => (run.node_id || 'local') + '/' + run.source + '/' + run.id
 const conditions = computed(() => [...new Set(datasets.value.flatMap(item =>
   Object.values(item.scopes).flatMap(scope => Object.keys(scope.conditions || {}))))])
 const selectedMetricInfo = computed(() => metrics.value.find(item => item.id === selectedMetric.value))
@@ -38,20 +39,20 @@ onMounted(async () => {
     ])
     metrics.value = metricResult.metrics
     datasets.value = catalog.datasets
+    rememberDatasetNames(catalog.datasets)
     selectedMetric.value = metrics.value[0]?.id || ''
   } catch (cause) { error.value = errorText(cause) }
 })
-watch([dataset, source], () => { offset.value = 0 }, { flush: 'sync' })
-watch([dataset, source, offset], async (_, __, cleanup) => {
+watch([dataset, nodeId], () => { offset.value = 0 }, { flush: 'sync' })
+watch([dataset, nodeId, offset], async (_, __, cleanup) => {
   const controller = new AbortController()
   cleanup(() => controller.abort())
   loading.value = true
   loadError.value = ''
   try {
-    const page = await api<RunPage>(query('/api/runs', { dataset_id: dataset.value || undefined,
-      source: source.value || undefined, offset: offset.value, limit: 12 }), { signal: controller.signal })
+    const page = await fleetRuns({ dataset_id: dataset.value || undefined }, 12, offset.value, nodeId.value || undefined)
+    if (controller.signal.aborted) return
     rows.value = page.runs
-    sources.value = page.sources
     more.value = page.has_more
   } catch (cause) { if (!controller.signal.aborted) loadError.value = errorText(cause) }
   finally { if (!controller.signal.aborted) loading.value = false }
@@ -74,10 +75,51 @@ async function compare() {
   error.value = ''
   const signature = selectionKey.value
   try {
-    const data = await api<NonNullable<typeof result.value>>('/api/run-comparisons', post({
-      metric: selectedMetric.value, condition: condition.value,
-      runs: selected.value.map(({ id, source }) => ({ id, source })),
+    const snapshots = await Promise.all(selected.value.map(async run => {
+      const response = await send(runApi(run, '/snapshot'))
+      return response.json() as Promise<Record<string, any>>
     }))
+    const strictTraining = snapshots.some(snapshot => !!snapshot.model?.training)
+    const perRun = await Promise.all(selected.value.map(run => nodeApi<NonNullable<typeof result.value>>(
+      run.node_id, '/api/run-comparisons', post({ metric: selectedMetric.value, condition: condition.value,
+        strict_training: strictTraining, runs: [{ id: run.id, source: run.source }] }))))
+    const entries = perRun.map((item, index) => ({ ...item.runs[0], node_id: selected.value[index].node_id,
+      node_label: selected.value[index].node_label || nodeLabel(selected.value[index].node_id) }))
+    const groups = new Map<string, ComparedRun[]>()
+    for (const entry of entries) if (entry.group) groups.set(entry.group, [...(groups.get(entry.group) || []), entry])
+    for (const group of groups.values()) {
+      if (group.length < 2) { group[0].reason = '没有指标协议相同的对照运行'; continue }
+      const higherBetter = perRun[0]?.higher_better ?? true
+      group.sort((a, b) => (a.row!.mean! - b.row!.mean!) * (higherBetter ? -1 : 1))
+      let previous: number | null = null
+      let rank = 0
+      group.forEach((entry, index) => {
+        const score = entry.row!.mean!
+        if (score !== previous) rank = index + 1
+        entry.rank = rank
+        entry.reason = null
+        previous = score
+      })
+    }
+    for (const entry of entries) {
+      entry.comparisons = entries.filter(other => other.node_id !== entry.node_id || other.id !== entry.id)
+        .filter(other => other.group !== entry.group).map(other => {
+          const index = entries.indexOf(entry)
+          const otherIndex = entries.indexOf(other)
+          const left = snapshots[index], right = snapshots[otherIndex]
+          const sameDataset = ['dataset_id', 'dataset_version', 'manifest_sha256', 'scope']
+            .every(field => left[field] === right[field])
+          const leftKeys = left.samples?.map((sample: { sample_key: string }) => sample.sample_key) || []
+          const rightKeys = right.samples?.map((sample: { sample_key: string }) => sample.sample_key) || []
+          const sameSamples = JSON.stringify([...leftKeys].sort()) === JSON.stringify([...rightKeys].sort())
+          const reason = !sameDataset || !sameSamples ? '数据版本、范围或样本集合不同'
+            : (entry.task_protocol?.source !== other.task_protocol?.source
+              ? '原生与级联任务协议分别排名' : '指标设备、依赖或任务评分协议不同')
+          return { id: other.id, source: other.source, node_id: other.node_id, reason }
+        })
+    }
+    const data = { runs: entries, higher_better: perRun[0]?.higher_better ?? true,
+      training_policy: strictTraining ? 'strict' as const : 'legacy' as const }
     if (signature === selectionKey.value) {
       result.value = data
       await loadViolinGroups(data, signature)
@@ -125,11 +167,12 @@ async function loadViolinGroups(data: NonNullable<typeof result.value>, signatur
 function downloadCsv() {
   if (!result.value) return
   const escape = (value: unknown) => '"' + String(value ?? '').replaceAll('"', '""') + '"'
-  const header = ['运行 ID', '来源', '模型', '数据集', '范围', '条件', '指标', '分数',
+const header = ['运行 ID', '服务器', '来源', '模型', '数据集', '范围', '条件', '指标', '分数',
     '成功数', '计划数', '任务路径', '权重来源', '权重 SHA-256', '组内排名', '比较组',
     '不可比原因', '对照说明']
   const rows = result.value.runs.map(row => [
-    row.id, sourceName(row.source), row.model_name, datasetsName[row.dataset_id] || row.dataset_id,
+    row.id, row.node_label || nodeLabel(row.node_id), sourceName(row.source), row.model_name,
+    datasetsName[row.dataset_id] || row.dataset_id,
     row.scope, row.condition, metricName(selectedMetric.value), row.row?.mean,
     row.row?.success_count, row.row?.planned_count, taskName(row.task_protocol),
     weightName(row.task_protocol), row.task_protocol?.weight_sha256 || '', row.rank,
@@ -144,13 +187,14 @@ function downloadCsv() {
 </script>
 
 <template>
+  <AiAnalysis v-if="selected.length >= 2" :runs="selected" />
   <div class="page-heading"><div><h1>结果比较</h1><p>并排查看分数、有效分母与权重来源，按兼容协议组排名。</p></div></div>
   <div class="compare-grid">
     <section class="card">
-      <div class="section-heading"><div class="section-icon"><GitCompareArrows :size="18"/></div><div><h2>选择运行</h2><p>可跨目录选择 2 至 8 条运行。</p></div></div>
+      <div class="section-heading"><div class="section-icon"><GitCompareArrows :size="18"/></div><div><h2>选择运行</h2><p>可跨服务器选择 2 至 8 条运行。</p></div></div>
       <div class="fields">
         <label>数据集<select v-model="dataset" aria-label="数据集"><option value="">全部数据集</option><option v-for="(name, id) in datasetsName" :key="id" :value="id">{{ name }}</option></select></label>
-        <label>来源<select v-model="source"><option value="">全部来源</option><option v-for="name in sources" :key="name" :value="name">{{ sourceName(name) }}</option></select></label>
+        <label>服务器<select v-model="nodeId"><option value="">全部服务器</option><option v-for="node in fleetNodes" :key="node.id" :value="node.id">{{ node.label }}{{ node.online ? '' : '（离线）' }}</option></select></label>
       </div>
       <p v-if="loadError" class="notice error" role="alert">{{ loadError }}</p>
       <p v-else-if="loading" role="status" class="muted">正在载入运行…</p>
@@ -158,7 +202,7 @@ function downloadCsv() {
       <div v-else class="option-list">
         <label v-for="run in rows" :key="key(run)" class="run-option">
           <input type="checkbox" :checked="included(run)" :disabled="!included(run) && selected.length >= 8" @change="toggle(run)">
-          <span><strong>{{ run.model_name }}</strong><small>{{ datasetsName[run.dataset_id] }} {{ run.scope }} · {{ sourceName(run.source) }} · {{ run.id.slice(0, 8) }}</small></span>
+          <span><strong>{{ run.model_name }}</strong><small>{{ nodeLabel(run.node_id) }} · {{ datasetsName[run.dataset_id] }} {{ run.scope }} · {{ sourceName(run.source) }} · {{ run.id.slice(0, 8) }}</small></span>
           <span class="pill" :data-state="run.status">{{ statusName[run.status] }}</span>
         </label>
       </div>
@@ -176,11 +220,12 @@ function downloadCsv() {
   <section v-if="result" class="card table-card spaced">
     <div class="section-heading table-padding"><div>
       <h2>{{ metricName(selectedMetric) }} <small class="muted">{{ condition || '总体' }}</small></h2>
+      <p v-if="result.training_policy === 'legacy'" class="muted">历史运行按测试协议比较，训练来源待核实。</p>
       <p class="direction"><component :is="result.higher_better ? ArrowUp : ArrowDown" :size="15"/> {{ result.higher_better ? '越高越好' : '越低越好' }} <span v-if="selectedMetricInfo">· {{ familyName[selectedMetricInfo.family] }}</span></p>
     </div><button class="button outline push" @click="downloadCsv"><Download :size="16"/> 下载比较 CSV</button></div>
     <div class="table-scroll"><table><thead><tr><th>运行</th><th>分数</th><th>成功 / 计划</th><th>任务与权重</th><th>组内排名</th><th>比较说明</th></tr></thead>
       <tbody><tr v-for="row in result.runs" :key="key(row)">
-        <td><RouterLink class="table-title" :to="runPath(row)">{{ row.model_name }}</RouterLink><small>{{ datasetsName[row.dataset_id] }} · {{ sourceName(row.source) }} · {{ row.id.slice(0, 8) }}</small></td>
+        <td><RouterLink class="table-title" :to="runPath(row)">{{ row.model_name }}</RouterLink><small>{{ row.node_label || nodeLabel(row.node_id) }} · {{ datasetsName[row.dataset_id] }} · {{ sourceName(row.source) }} · {{ row.id.slice(0, 8) }}</small></td>
         <td class="numeric strong">{{ number(row.row?.mean) }}</td><td>{{ row.row ? row.row.success_count + ' / ' + row.row.planned_count : '—' }}</td>
         <td>{{ taskName(row.task_protocol) }}<small>{{ weightName(row.task_protocol) }} {{ row.task_protocol?.weight_sha256?.slice(0, 8) }}</small></td>
         <td><span v-if="row.rank" class="tag">第 {{ row.rank }} 名</span><span v-else>—</span><small v-if="row.group" class="digest">{{ row.group.slice(0, 8) }}</small></td>

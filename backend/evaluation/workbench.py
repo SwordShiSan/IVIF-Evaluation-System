@@ -11,8 +11,10 @@ from flask import Blueprint, abort, jsonify, render_template, request, send_file
 from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
 
 from .comparison import compare
-from .dataset_specs import DATASETS
+from .asset_catalog import (algorithm_is_published, published_dataset_ids,
+                            dataset_is_published)
 from .deployed_catalog import deployed_catalog
+from .fleet import NODE_ID, NODE_LABEL
 from .history import STATUSES, run_item
 from .review import Review, ReviewError, class_palette, image_bytes, report_image
 from .run_inputs import RunInputError, checked_path, load_manifest
@@ -120,7 +122,7 @@ def task_overlay_bytes(active, sample, detail=None):
         raise ReviewError("overlay_invalid", "无法生成任务可视化图", 422) from error
 
 
-def workbench_blueprint(settings, history):
+def workbench_blueprint(settings, history, store):
     routes = Blueprint("workbench", __name__, template_folder="templates")
     frontend = Path(__file__).resolve().parents[2] / "frontend/dist"
 
@@ -134,12 +136,11 @@ def workbench_blueprint(settings, history):
     @routes.get("/api/datasets")
     def datasets():
         items = []
-        for spec in DATASETS:
-            if not (settings.catalog_root / f"{spec.dataset_id}.json").is_file():
-                continue
-            manifest = deployed_catalog(load_manifest(settings, spec.dataset_id))
+        for dataset_id in published_dataset_ids(settings, store):
+            manifest = deployed_catalog(load_manifest(settings, dataset_id))
             items.append({key: manifest[key] for key in ("dataset_id", "dataset_version", "default_scope",
                                                         "protocol", "manifest_sha256")} | {
+                "dataset_name": manifest.get("dataset_name", dataset_id.upper()),
                 "deployed_only": manifest.get("deployed_only", False),
                 "scopes": {key: {field: value for field, value in scope.items() if field != "samples"}
                            for key, scope in manifest["scopes"].items()},
@@ -148,6 +149,8 @@ def workbench_blueprint(settings, history):
 
     @routes.get("/api/datasets/<dataset_id>/samples")
     def catalog_samples(dataset_id):
+        if not dataset_is_published(settings, store, dataset_id):
+            raise RunInputError("数据集版本未发布或不可用")
         limit, offset = _page()
         manifest = deployed_catalog(load_manifest(settings, dataset_id))
         scope = request.args.get("scope", manifest["default_scope"])
@@ -162,6 +165,8 @@ def workbench_blueprint(settings, history):
 
     @routes.get("/api/datasets/<dataset_id>/samples/<path:sample_key>/preview")
     def sample_preview(dataset_id, sample_key):
+        if not dataset_is_published(settings, store, dataset_id):
+            raise ReviewError("dataset_unavailable", "数据集版本未发布或不可用", 404)
         manifest = deployed_catalog(load_manifest(settings, dataset_id))
         scope = request.args.get("scope", manifest["default_scope"])
         modality = request.args.get("modality", "visible")
@@ -196,7 +201,9 @@ def workbench_blueprint(settings, history):
 
     @routes.get("/api/model-packages")
     def registry():
-        return jsonify(models=sorted(history.model_packages(), key=lambda row: (row["name"], row["model_id"])))
+        available = [row for row in history.model_packages()
+                     if algorithm_is_published(store, row["model_id"])]
+        return jsonify(models=sorted(available, key=lambda row: (row["name"], row["model_id"])))
 
     @routes.get("/api/runs")
     def runs():
@@ -206,12 +213,19 @@ def workbench_blueprint(settings, history):
         if request.args.get("purpose") and request.args["purpose"] not in {"evaluation", "acceptance", "historical"}:
             raise ValueError("Unknown run purpose")
         records, more = history.list_runs(request.args, limit=limit, offset=offset)
-        return jsonify(runs=[run_item(source, row) for source, row in records],
+        return jsonify(runs=[run_item(source, row) | {
+            "node_id": NODE_ID, "node_label": NODE_LABEL,
+            "execution_node": row.get("snapshot", {}).get("execution_node"),
+        } for source, row in records],
                        sources=list(history.roots), has_more=more)
 
     @routes.get("/api/runs/<run_id>/summary")
     def summary(run_id):
-        return jsonify(review(run_id).summary())
+        active = review(run_id)
+        return jsonify(active.summary() | {
+            "node_id": NODE_ID, "node_label": NODE_LABEL,
+            "execution_node": active.snapshot.get("execution_node"),
+        })
 
     @routes.get("/api/runs/<run_id>/samples")
     def samples(run_id):
@@ -437,15 +451,20 @@ def workbench_blueprint(settings, history):
         data = _json_body()
         refs = data.get("runs")
         metric, condition = data.get("metric"), data.get("condition", "")
-        if not isinstance(refs, list) or not 2 <= len(refs) <= 8 or not isinstance(metric, str) or not isinstance(condition, str):
-            raise ValueError("请选择 2 至 8 个运行和一个指标")
+        if not isinstance(refs, list) or not 1 <= len(refs) <= 8 or not isinstance(metric, str) or not isinstance(condition, str):
+            raise ValueError("请选择 1 至 8 个运行和一个指标")
         if any(not isinstance(row, dict) or not isinstance(row.get("id"), str)
                or not isinstance(row.get("source", "main"), str) for row in refs):
             raise ValueError("Invalid run reference")
         pairs = [(row["id"], row.get("source", "main")) for row in refs]
         if len(set(pairs)) != len(pairs):
             raise ValueError("比较运行不能重复")
-        return jsonify(compare([review(run_id, source) for run_id, source in pairs], metric, condition))
+        reviews = [review(run_id, source) for run_id, source in pairs]
+        strict_training = data.get("strict_training", any(
+            active.snapshot["model"].get("training") for active in reviews))
+        if not isinstance(strict_training, bool):
+            raise ValueError("strict_training must be a boolean")
+        return jsonify(compare(reviews, metric, condition, strict_training=strict_training))
 
     @routes.get("/assets/<path:filename>")
     def frontend_asset(filename):
@@ -458,8 +477,12 @@ def workbench_blueprint(settings, history):
     @routes.get("/")
     @routes.get("/new")
     @routes.get("/runs")
+    @routes.get("/runs/<node>/<source>/<run_id>")
     @routes.get("/runs/<source>/<run_id>")
     @routes.get("/compare")
+    @routes.get("/algorithms/import")
+    @routes.get("/algorithms")
+    @routes.get("/datasets")
     def index(**_):
         if not (frontend / "index.html").is_file():
             return "请先在 frontend 运行 npm run build。", 503

@@ -2,6 +2,8 @@
 
 Web 和 worker 在远端 Python 3.10 CUDA 环境运行。Waitress 提供同源的 Vue 页面和 Flask API。Supervisor 管理两个进程。工作台通过 SSH 转发供本人访问，浏览器账号由部署时的凭据文件指定。
 
+DeepSeek 密钥单独保存为 `deployment/secrets/deepseek.key`，目录权限 0700、文件权限 0600。`campus_service.sh` 在启动时将其设置为 `IVIF_DEEPSEEK_KEY_FILE`，不会把密钥写入发布包、SQLite 或日志；显式的 `.stage6_env.sh` 配置优先。更换密钥后完整重启服务。
+
 ## 启动与访问
 
 在开发机使用 Node 22 在 `frontend` 执行 `npm ci`、`npm run build`。将同一提交的后端和 `frontend/dist` 一起发布到项目内的 `deployment/releases/<commit>`，将 `deployment/current` 设为该版本。项目 venv 需安装 `waitress==3.0.2`、`supervisor==4.3.0`。
@@ -115,6 +117,16 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:18080 <SSH别名
 - **功能验证：** 指标分布详情显示直方图和小提琴图，兼容运行可比较并下载 SVG；运行详情页顶部直接提供检测/分割样本浏览，含原尺寸检测叠加图、预测/真值分割掩码、JSON/PNG 下载；结果 ZIP 和离线报告含所选样本的任务图像证据。
 - **回归：** 当前代码版本在服务器隔离副本中通过 **92 项后端测试**；本机 Node 22 的 `npm run build` 通过。使用 Chrome 经本地 SSH 隧道针对实际服务器运行详情与比较页执行 Playwright **2 项，全部通过**，覆盖结果证据浏览/导出、小提琴图、跨运行排名和窄屏导航。未运行会登记模型并新建评测运行的 E2E 用例，以保持生产历史不变。
 - **认证和访问：** 服务 readiness 经服务器认证检查为 HTTP 200，匿名请求为 HTTP 401；本机通过 `127.0.0.1:18080` 复核相同结果。当前隧道命令：`ssh -F "$env:USERPROFILE\.ssh\config" -N -L 127.0.0.1:18080:127.0.0.1:18080 10358`；保持该 SSH 进程运行后，在浏览器访问 `http://127.0.0.1:18080`。演示登录名和密码均为用户指定的 `lailihao`。
+
+## 2026-12-13 数据目录 r2 发布与恢复记录
+
+- **生产链接：** 代码继续使用 `deployment/releases/workbench-stage2-catalog-2026-12-13-r1`；数据链接 `deployment/current-data` 切换到 `deployment/data-releases/full-data-2026-12-13-stage2-catalog-r2`。原数据 r1 与代码 release 均保留，可供回退。
+- **新增目录：** 生产 API 当前列出 11 个数据集。新增 test/val 范围为 FLC-Rural test 4,173、RoadScene test 221、TNO test 48、VIFB test 21、AIRST-CS test 368、NII-CU MAPD val 900。原有范围及指标限制不变：M3FD val/test 各 385、LLVIP val 3,463/test 100、FMB val/test 各 280、MSRS val/test 各 361、DDL-12 test 1,500。新增目录开放融合/IQA；LLVIP 仍仅融合/IQA，DDL-12 仍仅 IQA，计数不开放。
+- **样本与协议：** 认证后的校园隧道 API 对 15 个数据范围均返回预期分母；M3FD 开放融合/IQA/检测，FMB/MSRS 开放融合/IQA/分割。NII-CU MAPD、AIRST-CS、FLC-Rural 保留检测标签但当前只开放融合/IQA。未经清单部署的样本仍由 API 拒绝。
+- **数据库备份：** 切换前生成 SQLite 在线备份 `deployment/state-backups/runs-before-dataset-catalog-r2-2026-12-13.sqlite3`，SHA-256 `6dc092368c17ce8c70ea79efbb02fd55e21352cc5bc906abbf94088202dda26a`。副本恢复到临时空目录并通过 `PRAGMA integrity_check`；恢复副本有 27 条运行、3 个已发布融合算法和切换前的 1 个版本化数据集行，生产库在切换后有 6 个版本化数据集行。基础五数据集仍走旧版目录兼容路径。
+- **服务状态：** 切换后 Web 与 worker 均为 `RUNNING`，运行历史 27 条（25 成功、1 部分成功、1 失败）未发生变化。经本机 SSH 隧道实测：匿名 `/api/health/ready` 为 401、认证 readiness 为 200/ready、首页为 200、数据集 API 返回 11 项。保持 SSH 进程运行后，在浏览器打开 `http://127.0.0.1:18080`，演示账号为 `lailihao`。
+- **恢复说明：** 切换脚本 `deployment/validation/stage2-catalog-20261213/code/cutover_stage2_datasets_r2.sh` 在发布过程中失败时会自动切回 r1 并只撤销本次添加的数据目录行。发布后如需人工回退，先确认队列空闲，停止 `deployment/current/backend/scripts/campus_service.sh`，将 `current-data` 原子切回数据 r1，再用同目录 `merge_stage2_datasets_r2.py` 设置 `IVIF_CATALOG_PROMOTION_MODE=rollback` 精确移除本次添加的 5 行，最后启动并核验服务。**不要在新版本已经产生运行后直接覆盖生产 SQLite**；备份用于灾难恢复，日常回退应保留之后新增的运行历史。
+- **运行范围：** 新目录发布复用了已做过的来源清洗、全量清单核对和隔离指标验收，没有为每个数据集重跑模型。TNO、VIFB、RoadScene、AIRST-CS、NII-CU MAPD 已有隔离 18 项全范围结果；FLC-Rural 完成了生产 API 和 Pixel Average 真实 CPU 单样本 18 项 smoke。样本可选范围不等于每个算法已完成整集评测。
 
 ## 2026-12-06 测试模型登记与记录清理
 

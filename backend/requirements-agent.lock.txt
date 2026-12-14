@@ -1,0 +1,28 @@
+# Resolved on the Stage6 Python 3.10.15 runtime; installing these adds the agent stack
+# without upgrading the existing Torch/CUDA environment.
+distro==1.9.0
+httpcore2==2.14.0
+httpx==0.29.0
+httpx2==2.14.0
+jiter==0.18.0
+jsonpatch==1.46
+jsonpointer==3.12
+langchain-core==1.7.7
+langchain-openai==1.6.7
+langchain-protocol==0.0.22
+langgraph==1.2.25
+langgraph-checkpoint==4.3.2
+langgraph-prebuilt==1.1.3
+langgraph-sdk==0.4.14
+langsmith==0.14.17
+openai==3.65.0
+orjson==3.13.0
+ormsgpack==1.12.2
+requests-toolbelt==1.0.0
+sniffio==1.3.1
+tenacity==9.2.1
+tiktoken==0.14.0
+truststore==0.10.5
+uuid-utils==0.20.0
+websockets==16.1.1
+zstandard==0.25.0

@@ -26,6 +26,8 @@ class Settings:
     auxiliary_root: Path | None = None
     downstream_defaults: Path | None = None
     history_sources: Path | None = None
+    asset_root: Path | None = None
+    asset_staging_root: Path | None = None
 
     @classmethod
     def from_env(cls):
@@ -36,11 +38,15 @@ class Settings:
         auxiliary = os.getenv("IVIF_AUX_ROOT")
         defaults = os.getenv("IVIF_DOWNSTREAM_DEFAULTS")
         history = os.getenv("IVIF_HISTORY_SOURCES")
+        asset_root = os.getenv("IVIF_ASSET_ROOT")
+        asset_staging = os.getenv("IVIF_ASSET_STAGING_ROOT")
         return cls(*paths, os.getenv("IVIF_CPU_IMAGE", cls.cpu_image),
                    os.getenv("IVIF_CUDA_IMAGE", cls.cuda_image),
                    Path(auxiliary).resolve() if auxiliary else None,
                    Path(defaults).resolve() if defaults else None,
-                   Path(history).resolve() if history else None)
+                   Path(history).resolve() if history else None,
+                   Path(asset_root).resolve() if asset_root else None,
+                   Path(asset_staging).resolve() if asset_staging else None)
 
     def runtime_images(self, kind):
         prefix, tag = {
@@ -110,8 +116,15 @@ def directory_digest(root):
 
 def package_paths(settings, package):
     directory = checked_path(settings.model_root, package["package"], directory=True)
+    parts = directory.relative_to(settings.model_root.resolve()).parts
+    if parts[0].casefold() == "ai-generated":
+        if len(parts) != 2 or not re.fullmatch(r"[0-9a-f]{64}", parts[1]):
+            raise RunInputError("AI 模型包路径无效")
+        from .model_runner import ai_sandbox_available
+        if not ai_sandbox_available():
+            raise RunInputError("当前节点未通过 Docker 或 Bubblewrap 隔离能力检查，不能运行 AI 生成模型")
     for protected in (settings.state_root, settings.data_root, settings.catalog_root,
-                      settings.iqa_cache, settings.auxiliary_root):
+                      settings.iqa_cache, settings.auxiliary_root, settings.asset_staging_root):
         if protected is None:
             continue
         protected = protected.resolve()
@@ -131,10 +144,24 @@ def verify_package(settings, package):
     return directory, weight
 
 
-def load_manifest(settings, dataset):
+def load_manifest(settings, dataset, version=None):
     if not isinstance(dataset, str) or not re.fullmatch(r"[a-z0-9-]{1,60}", dataset):
         raise RunInputError("dataset_id must be a catalog identifier")
-    path = checked_path(settings.catalog_root, f"{dataset}.json")
+    if version is None:
+        relative = f"{dataset}.json"
+    else:
+        if not isinstance(version, str) or not re.fullmatch(r"[0-9a-f]{64}", version):
+            raise RunInputError("dataset_version must be a SHA-256 identifier")
+        candidate = f"versions/{dataset}/{version}.json"
+        try:
+            path = checked_path(settings.catalog_root, candidate)
+            relative = candidate
+        except RunInputError:
+            # Schema-v1 legacy manifests were not stored in a versioned subdirectory.
+            relative = f"{dataset}.json"
+        else:
+            relative = candidate
+    path = checked_path(settings.catalog_root, relative)
     try:
         manifest = json.loads(path.read_bytes())
         digest = manifest.pop("manifest_sha256")

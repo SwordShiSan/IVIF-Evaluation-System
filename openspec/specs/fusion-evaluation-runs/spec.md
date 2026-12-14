@@ -5,13 +5,18 @@ TBD - created by archiving change run-fusion-evaluations. Update Purpose after a
 ## Requirements
 ### Requirement: Register and resolve model outputs
 
-The service SHALL register local model packages and select compatible providers for requested outputs.
+The service SHALL register immutable model package versions and resolve only published versions for new evaluation previews. It SHALL select providers from declared required inputs and produced artifacts, compatible dataset/task protocols, and ordered class IDs without algorithm-name-specific branching. Existing registered model IDs SHALL continue to resolve for historical runs.
 
-#### Scenario: Native outputs satisfy multiple metrics
+#### Scenario: Use a published capability version
+- **GIVEN** a published package declares its inputs, outputs, and compatible task protocols
+- **WHEN** a run requests image or task artifacts
+- **THEN** the planner selects a compatible provider chain and records the package version and digests
 
-- GIVEN a package produces a fused image and a compatible native prediction
-- WHEN the applicable metrics request those outputs in the same context
-- THEN the plan SHALL request both outputs from one invocation
+#### Scenario: Preserve a retired model in history
+- **GIVEN** a model package version is retired after a run completed
+- **WHEN** the historical run is opened
+- **THEN** its frozen package metadata and evidence remain readable
+- **AND** new previews cannot select that retired version
 
 ### Requirement: Execute a frozen run
 

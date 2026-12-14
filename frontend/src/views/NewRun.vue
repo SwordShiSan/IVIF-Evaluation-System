@@ -2,20 +2,17 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ArrowRight, CheckCircle2, ChevronDown, Database, FileCheck2, Layers3, ListChecks, Plus, ScanLine, SlidersHorizontal } from 'lucide-vue-next'
-import { ApiError, api, datasetsName, errorText, familyName, metricName, post, query, runPath, taskName, weightName } from '../lib'
+import { ApiError, api, datasetsName, errorText, familyName, metricName, post, query, rememberDatasetNames, runPath, taskName, weightName } from '../lib'
 import type { Dataset, Metric, Model, Preview, RunPage, SampleRef } from '../lib'
-
-type GpuTelemetry = { scope: string; captured_at: string; devices: { device: string; memory_used_mb: number | null; memory_total_mb: number | null; utilization_percent: number | null }[]; issue: string | null }
+import { deviceStatusName, fleetNodes, fleetPrimaryNode, nodeLabel, nodeUrl, pollFleet } from '../fleet'
 
 const router = useRouter()
 const datasets = ref<Dataset[]>([])
 const registry = ref<Model[]>([])
 const metrics = ref<Metric[]>([])
 const recent = ref<RunPage['runs']>([])
-const devices = ref<{ device: string; name: string }[]>([{ device: 'cpu', name: 'CPU' }])
-const gpuTelemetry = ref<GpuTelemetry | null>(null)
-const gpuIssue = ref('')
-const form = reactive({ model_id: '', dataset_id: '', scope: '', condition: '', device: 'cpu', task_mode: 'auto', downstream_model_id: '', seed: 0 })
+const form = reactive({ model_id: '', dataset_id: '', scope: '', condition: '', device_mode: 'recommend',
+  node_id: '', cpu_node_id: '', device: '', task_mode: 'auto', downstream_model_id: '', seed: 0 })
 const selection = ref<Record<string, string>>({})
 const samplePage = ref<SampleRef[]>([])
 const sampleQuery = ref('')
@@ -44,13 +41,43 @@ const supportsTask = computed(() => chosen.value?.protocol.allowed_metrics.some(
 const downstream = computed(() => registry.value.filter(item => item.kind && item.capabilities.contexts?.some(context =>
   context.dataset_id === form.dataset_id && context.classes.join('\0') === chosen.value?.protocol.classes.join('\0'))))
 const selectedCount = computed(() => Object.keys(selection.value).length)
+const readyNodes = computed(() => fleetNodes.filter(node => node.online && node.catalog_synced && node.devices))
+const activeModelIsGenerated = computed(() => activeModel.value?.package?.split('/')[0]?.toLowerCase() === 'ai-generated')
+const compatibleNodes = computed(() => readyNodes.value.filter(node => !activeModelIsGenerated.value
+  || node.devices?.capabilities.ai_sandbox))
+const recommendedTarget = computed(() => {
+  const candidates = compatibleNodes.value.flatMap(node => (node.devices?.gpu_telemetry.devices || [])
+    .filter(device => device.cuda_healthy && device.recommendable)
+    .map(device => ({ node, device })))
+  const ordered = candidates.sort((a, b) => (a.device.queued_runs + a.device.running_runs)
+    - (b.device.queued_runs + b.device.running_runs)
+    || (a.device.utilization_percent ?? 100) - (b.device.utilization_percent ?? 100)
+    || (b.device.memory_free_mb ?? 0) - (a.device.memory_free_mb ?? 0))
+  if (ordered.length) return { ...ordered[0], willQueue: ordered[0].device.status !== 'available' }
+  const queueable = compatibleNodes.value.flatMap(node => (node.devices?.gpu_telemetry.devices || [])
+    .filter(device => device.cuda_healthy && device.status !== 'unknown' && device.status !== 'unavailable')
+    .map(device => ({ node, device })))
+    .sort((a, b) => (a.device.queued_runs + a.device.running_runs)
+      - (b.device.queued_runs + b.device.running_runs)
+      || (b.device.memory_free_mb ?? 0) - (a.device.memory_free_mb ?? 0))
+  return queueable.length ? { ...queueable[0], willQueue: true } : null
+})
+const manualNode = computed(() => compatibleNodes.value.find(node => node.id === form.node_id))
+const manualDevices = computed(() => manualNode.value?.devices?.gpu_telemetry.devices.filter(device =>
+  device.cuda_healthy && !['unavailable', 'unknown'].includes(device.status)) || [])
+const target = computed(() => {
+  if (form.device_mode === 'cpu') return { node_id: form.cpu_node_id || fleetPrimaryNode.id, device: 'cpu' }
+  if (form.device_mode === 'manual') return { node_id: form.node_id, device: form.device }
+  return recommendedTarget.value ? { node_id: recommendedTarget.value.node.id,
+    device: recommendedTarget.value.device.device } : null
+})
 const needsCondition = computed(() => !!scope.value?.conditions && !form.condition)
 const stage = computed(() => preview.value ? 3 : form.model_id && form.dataset_id ? 2 : 1)
 const payload = computed(() => ({
-  model_id: form.model_id, dataset_id: form.dataset_id, scope: form.scope,
+  model_id: form.model_id, dataset_id: form.dataset_id, scope: form.scope, node_id: target.value?.node_id,
   purpose: 'evaluation',
   condition: form.condition || undefined,
-  device: form.device.trim(), task_mode: supportsTask.value ? form.task_mode : 'auto',
+  device: target.value?.device || '', task_mode: supportsTask.value ? form.task_mode : 'auto',
   downstream_model_id: form.task_mode !== 'native' ? form.downstream_model_id || undefined : undefined,
   seed: form.seed, selection_mode: selectionMode.value,
   sample_keys: selectionMode.value === 'selected' ? Object.keys(selection.value) : undefined,
@@ -59,6 +86,9 @@ const payload = computed(() => ({
 
 async function initialize() {
   try {
+    await pollFleet()
+    form.node_id = fleetPrimaryNode.id
+    form.cpu_node_id = fleetPrimaryNode.id
     const [catalog, catalogMetrics, models, runHistory] = await Promise.all([
       api<{ datasets: Dataset[] }>('/api/datasets'),
       api<{ metrics: Metric[] }>('/api/metrics'),
@@ -66,17 +96,11 @@ async function initialize() {
       api<RunPage>('/api/runs?limit=3'),
     ])
     datasets.value = catalog.datasets
+    rememberDatasetNames(catalog.datasets)
     metrics.value = catalogMetrics.metrics
     registry.value = models.models
     recent.value = runHistory.runs
     form.dataset_id = catalog.datasets[0]?.dataset_id || ''
-    void api<{ devices: { device: string; name: string }[]; gpu_issue: string | null; gpu_telemetry?: GpuTelemetry }>('/api/devices')
-      .then(runtime => {
-      devices.value = runtime.devices
-      gpuIssue.value = runtime.gpu_issue || ''
-      gpuTelemetry.value = runtime.gpu_telemetry || null
-      })
-      .catch(() => { gpuIssue.value = '无法读取服务器设备清单；请先使用 CPU。' })
   } catch (cause) { error.value = errorText(cause) }
 }
 onMounted(initialize)
@@ -93,6 +117,9 @@ watch(() => [form.dataset_id, form.scope, form.condition], () => {
   sampleOffset.value = 0
 }, { flush: 'sync' })
 watch(() => form.task_mode, value => { if (value !== 'cascade') form.downstream_model_id = '' }, { flush: 'sync' })
+watch(() => [form.node_id, form.device_mode, manualDevices.value.map(item => item.device).join(',')], () => {
+  if (!manualDevices.value.some(item => item.device === form.device)) form.device = manualDevices.value[0]?.device || ''
+}, { flush: 'sync' })
 watch(payload, () => {
   preview.value = null
   issues.value = {}
@@ -155,6 +182,10 @@ async function register() {
 }
 
 async function runPreview() {
+  if (!target.value) { error.value = '当前没有可用的评测节点或 GPU。'; return }
+  const destination = target.value
+  const node = fleetNodes.find(item => item.id === destination.node_id)
+  if (!node?.online || !node.catalog_synced) { error.value = '目标节点离线或目录尚未同步，请刷新后重试。'; return }
   const submitted = JSON.stringify(payload.value)
   busy.value = 'preview'
   error.value = ''
@@ -162,7 +193,7 @@ async function runPreview() {
   issues.value = {}
   available.value = []
   try {
-    const result = await api<Preview>('/api/runs/preview', post(payload.value))
+    const result = await api<Preview>(nodeUrl(destination.node_id, '/api/runs/preview'), post(payload.value))
     if (submitted === JSON.stringify(payload.value)) preview.value = result
   } catch (cause) {
     if (submitted === JSON.stringify(payload.value)) {
@@ -180,12 +211,13 @@ async function submit() {
   busy.value = 'submit'
   error.value = ''
   const id = preview.value.preview_id
+  const node_id = preview.value.node?.id || target.value?.node_id || fleetPrimaryNode.id
   try {
     const storageKey = `ivif-submit:${id}`
     const key = sessionStorage.getItem(storageKey) || crypto.randomUUID()
     sessionStorage.setItem(storageKey, key)
-    const result = await api<{ run_id: string }>('/api/runs', post({ preview_id: id }, { 'Idempotency-Key': key }))
-    await router.push(runPath({ id: result.run_id, source: 'main' }))
+    const result = await api<{ run_id: string }>(nodeUrl(node_id, '/api/runs'), post({ preview_id: id }, { 'Idempotency-Key': key }))
+    await router.push(runPath({ id: result.run_id, source: 'main', node_id }))
   } catch (cause) { error.value = errorText(cause) }
   finally { busy.value = '' }
 }
@@ -278,8 +310,19 @@ async function submit() {
       <section class="card">
         <div class="section-heading"><div class="section-icon"><SlidersHorizontal :size="18" /></div><div><h2>评测配置</h2><p>设备和任务路径将在预检中确认。</p></div></div>
         <div class="fields">
-          <label>运行设备<select v-model="form.device" aria-label="运行设备">
-            <option v-for="item in devices" :key="item.device" :value="item.device">{{ item.name }} · {{ item.device }}</option>
+          <label>计算资源<select v-model="form.device_mode" aria-label="计算资源">
+            <option value="recommend">推荐空闲 GPU</option><option value="manual">指定服务器和 GPU</option><option value="cpu">CPU</option>
+          </select></label>
+          <label v-if="form.device_mode === 'manual'">服务器<select v-model="form.node_id" aria-label="评测服务器">
+            <option v-for="node in compatibleNodes" :key="node.id" :value="node.id">{{ node.label }}</option>
+          </select></label>
+          <label v-if="form.device_mode === 'manual'">GPU<select v-model="form.device" aria-label="评测 GPU">
+            <option v-for="item in manualDevices" :key="item.device" :value="item.device">
+              {{ item.device }} · 物理 GPU {{ item.physical_index ?? '—' }} · {{ deviceStatusName(item.status) }} · 空闲显存 {{ item.memory_free_mb ?? '—' }} MiB
+            </option>
+          </select></label>
+          <label v-if="form.device_mode === 'cpu'">服务器<select v-model="form.cpu_node_id" aria-label="CPU 服务器">
+            <option v-for="node in compatibleNodes" :key="node.id" :value="node.id">{{ node.label }}</option>
           </select></label>
           <label v-if="supportsTask">任务路径<select v-model="form.task_mode" aria-label="任务路径"><option value="auto">自动选择</option><option value="native">原生输出</option><option value="cascade">级联评测</option></select></label>
           <label v-if="supportsTask && form.task_mode === 'cascade'">下游权重<select v-model="form.downstream_model_id">
@@ -287,14 +330,28 @@ async function submit() {
             <option v-for="item in downstream" :key="item.model_id" :value="item.model_id">{{ item.name }} · {{ item.weight_sha256?.slice(0, 8) }}</option>
           </select></label>
         </div>
-        <p v-if="form.device !== 'cpu' && gpuTelemetry" class="muted small">
-          服务器共享状态 · {{ gpuTelemetry.devices.find(item => item.device === form.device)?.memory_used_mb ?? '—' }} /
-          {{ gpuTelemetry.devices.find(item => item.device === form.device)?.memory_total_mb ?? '—' }} MiB ·
-          利用率 {{ gpuTelemetry.devices.find(item => item.device === form.device)?.utilization_percent ?? '—' }}% ·
-          采集 {{ new Date(gpuTelemetry.captured_at).toLocaleTimeString('zh-CN') }}
-          <span v-if="gpuTelemetry.issue"> · {{ gpuTelemetry.issue }}</span>
+        <div v-if="form.device_mode === 'recommend' && recommendedTarget" class="notice">
+          推荐 {{ recommendedTarget.node.label }} · {{ recommendedTarget.device.device }} ·
+          物理 GPU {{ recommendedTarget.device.physical_index ?? '—' }} ·
+          空闲显存 {{ recommendedTarget.device.memory_free_mb ?? '—' }} MiB
+          <span v-if="recommendedTarget.willQueue">；设备繁忙，任务将在该节点排队</span>
+        </div>
+        <p v-else-if="form.device_mode === 'recommend'" class="notice error">暂时没有在线且兼容的 GPU 节点；可稍后重试或明确选择 CPU。</p>
+        <p v-if="activeModelIsGenerated && !compatibleNodes.length" class="notice error">
+          当前算法需要隔离执行环境，但尚无节点通过隔离能力检查。
         </p>
-        <p v-if="gpuIssue" class="muted small">{{ gpuIssue }} CPU 评测仍可正常提交。</p>
+        <details class="device-inventory">
+          <summary>查看服务器 GPU 状态</summary>
+          <div v-for="node in fleetNodes" :key="node.id" class="node-device-row">
+            <b>{{ node.label }}</b><span>{{ node.online ? (node.catalog_synced ? '在线 · 目录已同步' : '在线 · 目录同步中') : '离线' }}</span>
+            <div v-if="node.devices?.gpu_telemetry.devices.length" class="inline-tags">
+              <span v-for="gpu in node.devices.gpu_telemetry.devices" :key="gpu.gpu_uuid || gpu.device" class="tag">
+                {{ gpu.device }} · 物理 GPU {{ gpu.physical_index ?? '—' }} · {{ deviceStatusName(gpu.status) }} · {{ gpu.memory_free_mb ?? '—' }} MiB 空闲
+              </span>
+            </div>
+            <small v-else class="muted">{{ node.error || node.devices?.gpu_issue || '正在查询设备' }}</small>
+          </div>
+        </details>
         <details class="advanced"><summary><ChevronDown :size="16"/> 指标与随机种子</summary>
           <label class="seed">随机种子<input type="number" min="0" :max="Number.MAX_SAFE_INTEGER" v-model.number="form.seed"></label>
           <label class="check-line"><input type="checkbox" :checked="metricIds === null" @change="metricIds = metricIds === null ? eligible.map(item => item.id) : null"> 自动选择可评测指标</label>
@@ -322,7 +379,8 @@ async function submit() {
           <dt>融合模型</dt><dd>{{ activeModel?.name || '待选择' }}</dd>
           <dt>测试范围</dt><dd>{{ datasetsName[form.dataset_id] || '待选择' }} {{ form.scope }} {{ form.condition }}</dd>
           <dt>计划样本</dt><dd>{{ preview?.planned_count ?? (selectedCount || eligibleScope?.planned_count || '—') }}</dd>
-          <dt>推理设备</dt><dd>{{ preview?.device || form.device || '—' }}</dd>
+          <dt>执行节点</dt><dd>{{ preview?.node?.label || (target ? nodeLabel(target.node_id) : '—') }}</dd>
+          <dt>推理设备</dt><dd>{{ preview?.device || target?.device || '—' }}</dd>
         </dl>
         <div v-if="preview" class="preview-state" data-testid="preview-ready">
           <div class="preview-title"><CheckCircle2 :size="17"/> 预检通过</div>
@@ -334,7 +392,7 @@ async function submit() {
           <p v-for="(reason, metric) in preview?.skipped_metrics || issues" :key="metric">{{ metricName(metric) }} · {{ reason }}</p>
         </div>
         <button v-if="available.length" class="button outline full" @click="metricIds = available.slice()">使用可评测指标</button>
-        <button v-if="!preview" class="button solid full" :disabled="!!busy || !form.model_id || !form.scope || !form.device || !Number.isSafeInteger(form.seed) || form.seed < 0 || metricIds?.length === 0 || (selectionMode === 'selected' && selectedCount === 0)" @click="runPreview">
+        <button v-if="!preview" class="button solid full" :disabled="!!busy || !form.model_id || !form.scope || !target?.device || !Number.isSafeInteger(form.seed) || form.seed < 0 || metricIds?.length === 0 || (selectionMode === 'selected' && selectedCount === 0)" @click="runPreview">
           <ScanLine :size="17" /> {{ busy === 'preview' ? '正在预检…' : '运行预检' }}
         </button>
         <button v-else class="button solid full" :disabled="!!busy" @click="submit">

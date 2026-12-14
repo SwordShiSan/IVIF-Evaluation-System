@@ -11,27 +11,39 @@ def describe():
 def infer(request):
     import numpy as np
     from PIL import Image
-    import torch
-
-    def load(root, path, device):
-        with Image.open(root / path) as image:
-            return torch.from_numpy(np.array(image.convert("RGB"))).to(device=device, dtype=torch.int16)
 
     inputs = Path(request["data_root"])
     output = Path(request["output_dir"])
-    device = torch.device(request["device"])
-    (output / "fused").mkdir(exist_ok=True)
+    device = request["device"]
+    (output / "fused").mkdir(parents=True, exist_ok=True)
     results = []
+    torch = None
+    if device != "cpu":
+        import torch as torch_module
+        torch = torch_module
+        torch_device = torch.device(device)
+
+    def load(path):
+        with Image.open(inputs / path) as image:
+            pixels = np.array(image.convert("RGB"), dtype=np.uint8)
+        if torch is None:
+            return pixels
+        return torch.from_numpy(pixels).to(device=torch_device, dtype=torch.int16)
+
     for sample in request["samples"]:
         key = sample["sample_key"]
         try:
-            visible = load(inputs, sample["visible"]["path"], device)
-            infrared = load(inputs, sample["infrared"]["path"], device)
+            visible = load(sample["visible"]["path"])
+            infrared = load(sample["infrared"]["path"])
             if visible.shape != infrared.shape:
                 raise ValueError("Source images have different dimensions.")
-            fused = torch.div(visible + infrared, 2, rounding_mode="floor")
+            if torch is None:
+                fused = ((visible.astype(np.uint16) + infrared.astype(np.uint16)) // 2).astype(np.uint8)
+            else:
+                fused = torch.div(visible + infrared, 2, rounding_mode="floor")
             path = f"fused/{sha256(key.encode('utf-8')).hexdigest()}.png"
-            Image.fromarray(fused.to(torch.uint8).cpu().numpy()).save(output / path)
+            pixels = fused if torch is None else fused.to(torch.uint8).cpu().numpy()
+            Image.fromarray(pixels).save(output / path)
             results.append({"sample_key": key, "artifacts": {"fused_image": path}})
         except (OSError, ValueError, RuntimeError) as error:
             results.append({"sample_key": key, "error": str(error)})

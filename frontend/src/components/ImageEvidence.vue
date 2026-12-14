@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Crosshair, Download, ImageOff, Minus, Plus, RotateCcw } from 'lucide-vue-next'
-import { metricName, number, runApi, statusName } from '../lib'
+import { downloadResource, errorText, metricName, number, runApi, send, statusName } from '../lib'
 import type { Box, Evidence, Run } from '../lib'
 
-const props = defineProps<{ run: Pick<Run, 'id' | 'source'>; evidence: Evidence }>()
+const props = defineProps<{ run: Pick<Run, 'id' | 'source' | 'node_id'>; evidence: Evidence }>()
 const panels = [{ kind: 'infrared', title: '红外' }, { kind: 'visible', title: '可见光' }, { kind: 'fused_image', title: '融合图' }]
 const zoom = ref(1)
 const x = ref(0)
@@ -17,13 +17,16 @@ const mask = ref<'none' | 'segmentation_mask' | 'label'>('segmentation_mask')
 const opacity = ref(.50)
 let pointer: { id: number; x: number; y: number } | null = null
 const broken = ref<Record<string, boolean>>({})
-const source = (kind: string, extra: Record<string, string | number> = {}) =>
+const imageUrls = ref<Record<string, string>>({})
+const downloadError = ref('')
+const sourcePath = (kind: string, extra: Record<string, string | number> = {}) =>
   runApi(props.run, '/assets/' + kind, {
     sample_key: props.evidence.sample_key,
     family: props.evidence.task || undefined,
     ...extra,
   })
-const has = (kind: string) => props.evidence.assets[kind]?.status === 'ok' && !broken.value[kind]
+const source = (kind: string) => imageUrls.value[kind] || ''
+const has = (kind: string) => props.evidence.assets[kind]?.status === 'ok' && !broken.value[kind] && !!imageUrls.value[kind]
 const visibleMask = computed(() => mask.value !== 'none' && has(mask.value) ? mask.value : null)
 const visiblePredictions = computed(() => props.evidence.predictions
   .map((box, index) => ({ box, index })).filter(item => (item.box.score ?? 0) >= minConfidence.value))
@@ -38,7 +41,32 @@ const truthMatch = computed(() => Object.fromEntries(props.evidence.matches.filt
 const predictedMatch = computed(() => Object.fromEntries(props.evidence.matches.filter(item => item.prediction_index !== '')
   .map(item => [Number(item.prediction_index), item.status.toUpperCase()])))
 
-watch(() => props.evidence.sample_key, () => { reset(); broken.value = {} })
+watch(() => [props.run.node_id, props.run.id, props.evidence.sample_key], async (_, __, cleanup) => {
+  let cancelled = false
+  const created: string[] = []
+  cleanup(() => { cancelled = true; created.forEach(URL.revokeObjectURL) })
+  Object.values(imageUrls.value).forEach(URL.revokeObjectURL)
+  imageUrls.value = {}
+  broken.value = {}
+  reset()
+  const kinds = ['infrared', 'visible', 'fused_image', 'segmentation_mask', 'label']
+    .filter(kind => props.evidence.assets[kind]?.status === 'ok')
+  await Promise.all(kinds.map(async kind => {
+    try {
+      const response = await send(sourcePath(kind))
+      const url = URL.createObjectURL(await response.blob())
+      created.push(url)
+      if (!cancelled) imageUrls.value[kind] = url
+      else URL.revokeObjectURL(url)
+    } catch { if (!cancelled) broken.value[kind] = true }
+  }))
+}, { immediate: true })
+onBeforeUnmount(() => Object.values(imageUrls.value).forEach(URL.revokeObjectURL))
+async function download(kind: string, extra: Record<string, string | number>, filename: string) {
+  downloadError.value = ''
+  try { await downloadResource(sourcePath(kind, extra), filename) }
+  catch (error) { downloadError.value = errorText(error) }
+}
 function reset() { zoom.value = 1; x.value = 0; y.value = 0 }
 function pan(dx: number, dy: number) {
   const limit = (zoom.value - 1) / 2
@@ -112,7 +140,7 @@ function rect(box: Box) {
             </template>
           </template>
         </div>
-        <div v-else class="image-placeholder"><ImageOff :size="22"/><span>{{ evidence.assets[panel.kind]?.error || '图像不可用' }}</span></div>
+        <div v-else class="image-placeholder"><ImageOff :size="22"/><span>{{ evidence.assets[panel.kind]?.status === 'ok' && !broken[panel.kind] ? '正在读取图像…' : evidence.assets[panel.kind]?.error || '图像不可用' }}</span></div>
       </div>
     </figure>
   </div>
@@ -122,8 +150,8 @@ function rect(box: Box) {
     <label class="check-line"><input type="checkbox" v-model="markMatches"> 标记 TP / FP / FN</label>
     <label class="confidence-filter">置信度 ≥ {{ minConfidence.toFixed(2) }}<input v-model.number="minConfidence" type="range" min="0" max="1" step=".05"></label>
     <span class="tag">TP {{ matches.tp || 0 }} · FP {{ matches.fp || 0 }} · FN {{ matches.fn || 0 }}</span>
-    <a class="button outline" :href="source('detections', { download: 1 })"><Download :size="15"/> 预测 JSON</a>
-    <a class="button outline" :href="source('overlay')"><Download :size="15"/> 原尺寸叠框图</a>
+    <button class="button outline" @click="download('detections', { download: 1 }, run.id + '-predictions.json')"><Download :size="15"/> 预测 JSON</button>
+    <button class="button outline" @click="download('overlay', {}, run.id + '-overlay.png')"><Download :size="15"/> 原尺寸叠框图</button>
     <span v-if="!has('label')" class="muted small">真值框 · {{ evidence.assets.label?.error || '不可用' }}</span>
     <span v-if="!has('detections')" class="muted small">预测框 · {{ evidence.assets.detections?.error || '不可用' }}</span>
   </div>
@@ -141,11 +169,12 @@ function rect(box: Box) {
       <span v-for="(name, index) in evidence.classes" :key="index" class="tag"><i class="color-dot" :style="{ background: evidence.palette[index] }"/>{{ index }} · {{ name }}</span>
     </div></details>
     <div class="toolbar overlay-toolbar">
-      <a class="button outline" :href="source('segmentation_mask', { format: 'id', download: 1 })"><Download :size="15"/> 原始 ID 掩码</a>
-      <a class="button outline" :href="source('overlay')"><Download :size="15"/> 融合图叠加图</a>
+      <button class="button outline" @click="download('segmentation_mask', { format: 'id', download: 1 }, run.id + '-mask-id.png')"><Download :size="15"/> 原始 ID 掩码</button>
+      <button class="button outline" @click="download('overlay', {}, run.id + '-overlay.png')"><Download :size="15"/> 融合图叠加图</button>
       <span class="muted small">预测文件保留原始像素尺寸与类别编号。</span>
     </div>
   </template>
+  <p v-if="downloadError" class="notice error" role="alert">{{ downloadError }}</p>
   <details class="sample-score-detail"><summary>该样本的指标状态</summary>
     <div class="table-scroll"><table><thead><tr><th>指标</th><th>分数</th><th>状态</th><th>原因</th></tr></thead>
       <tbody><tr v-for="row in evidence.scores" :key="row.metric"><td>{{ metricName(row.metric) }}</td><td>{{ number(row.score) }}</td><td>{{ statusName[row.status] || row.status }}</td><td class="wrap-cell">{{ row.reason || '—' }}</td></tr></tbody>

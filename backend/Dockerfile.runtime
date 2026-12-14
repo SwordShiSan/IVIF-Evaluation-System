@@ -24,7 +24,7 @@ RUN --mount=type=cache,target=/root/.cache/pip python -m pip install \
 CMD ["python"]
 
 FROM model AS iqa
-COPY requirements.txt requirements-inference.txt ./
+COPY requirements-core.txt requirements-inference.txt ./
 RUN --mount=type=cache,target=/root/.cache/pip python -m pip install -r requirements-inference.txt \
     && python -m pip install --force-reinstall --no-deps 'opencv-python-headless==4.12.0.88'
 

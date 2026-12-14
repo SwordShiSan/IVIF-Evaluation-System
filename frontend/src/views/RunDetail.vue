@@ -1,14 +1,17 @@
 <script setup lang="ts">
+import AiAnalysis from '../components/AiAnalysis.vue'
 import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Activity, ArrowLeft, ChevronRight, Download, FileJson, FileText, Images, Layers3 } from 'lucide-vue-next'
 import ImageEvidence from '../components/ImageEvidence.vue'
 import MetricViolinPlot from '../components/MetricViolinPlot.vue'
-import { api, datasetsName, date, errorText, familyName, metricName, number, post, runApi, send, sourceName, statusName, taskName, weightName } from '../lib'
+import { api, datasetsName, date, downloadResource, errorText, familyName, metricName, number, post, runApi, send, statusName, taskName, weightName } from '../lib'
 import type { Evidence, Family, MetricRow, PrecisionRecallCurve, Run, SampleScore, ScoreDistribution, Summary, TaskSamples } from '../lib'
+import { fleetPrimaryNode, nodeLabel, nodeUrl } from '../fleet'
 
 const route = useRoute()
-const reference = computed(() => ({ source: String(route.params.source), id: String(route.params.id) }))
+const reference = computed(() => ({ node_id: String(route.params.node || fleetPrimaryNode.id),
+  source: String(route.params.source), id: String(route.params.id) }))
 const info = ref<Run | null>(null)
 const summary = ref<Summary | null>(null)
 const error = ref('')
@@ -29,6 +32,7 @@ const evidenceError = ref('')
 const reportKeys = ref<Record<string, string>>({})
 const reportBusy = ref(false)
 const packageBusy = ref(false)
+const cancelBusy = ref(false)
 const reportError = ref('')
 const distributionMetric = ref('')
 const distribution = ref<ScoreDistribution | null>(null)
@@ -69,6 +73,7 @@ const prPolyline = computed(() => (prCurve.value?.points || [])
 const reportCount = computed(() => Object.keys(reportKeys.value).length)
 const packageButtonText = computed(() => packageBusy.value ? '正在打包…'
   : reportCount.value ? `完整结果 ZIP · ${reportCount.value} 张证据` : '完整结果 ZIP')
+const gpuProvenance = (device: string, uuid?: string | null) => device === 'cpu' ? 'CPU' : uuid || 'GPU UUID 未记录'
 const completedCount = computed(() => {
   const counts = info.value?.result?.metric_status_counts || {}
   return (counts.ok || 0) + (counts.positive_infinity || 0) + (counts.negative_infinity || 0)
@@ -117,7 +122,8 @@ watch([reference, loadRevision], async ([run], __, cleanup) => {
       if (status.status === 'QUEUED' || status.status === 'RUNNING') {
         if (!telemetryTimer && status.device !== 'cpu') {
           const refreshTelemetry = async () => {
-            try { gpuTelemetry.value = (await api<{ gpu_telemetry: typeof gpuTelemetry.value }>('/api/devices')).gpu_telemetry }
+            try { gpuTelemetry.value = (await api<{ gpu_telemetry: typeof gpuTelemetry.value }>(
+              nodeUrl(run.node_id, '/api/devices'))).gpu_telemetry }
             catch { gpuTelemetry.value = null }
           }
           void refreshTelemetry()
@@ -288,15 +294,32 @@ async function downloadPackage() {
   }
   finally { packageBusy.value = false }
 }
+async function downloadFile(path: string, filename: string) {
+  try { await downloadResource(runApi(reference.value, path), filename) }
+  catch (cause) { reportError.value = errorText(cause) }
+}
+async function cancelQueued() {
+  if (!info.value || info.value.status !== 'QUEUED' || cancelBusy.value) return
+  cancelBusy.value = true
+  error.value = ''
+  try {
+    await api(nodeUrl(reference.value.node_id, `/api/runs/${encodeURIComponent(reference.value.id)}/cancel`), post({}))
+    loadRevision.value++
+  } catch (cause) { error.value = errorText(cause) }
+  finally { cancelBusy.value = false }
+}
 </script>
 
 <template>
   <RouterLink class="back-link" to="/runs"><ArrowLeft :size="16"/> 运行记录</RouterLink>
   <div class="page-heading">
     <div><h1>{{ info?.model_name || '运行详情' }}</h1>
-      <p v-if="info">{{ datasetsName[info.dataset_id] }} / {{ info.scope }}<span v-if="info.condition"> / {{ info.condition }}</span> · {{ sourceName(info.source) }} · {{ info.id }}</p></div>
+      <p v-if="info">{{ datasetsName[info.dataset_id] }} / {{ info.scope }}<span v-if="info.condition"> / {{ info.condition }}</span> · {{ info.node_label || nodeLabel(reference.node_id) }} · {{ info.id }}</p></div>
     <div v-if="info" class="heading-actions">
       <span class="pill hero-pill" :data-state="info.status" role="status">{{ statusName[info.status] }}</span>
+      <button v-if="info.status === 'QUEUED'" class="button outline" :disabled="cancelBusy" @click="cancelQueued">
+        {{ cancelBusy ? '正在取消…' : '取消排队' }}
+      </button>
       <button class="button solid" :disabled="!summary || running || packageBusy" @click="downloadPackage">
         <Download :size="16"/> {{ packageButtonText }}
       </button>
@@ -309,13 +332,13 @@ async function downloadPackage() {
       <div class="stat"><span>执行尝试</span><strong>{{ info.attempt_count || '—' }}</strong><small v-if="info.lease_expires_at">租约至 {{ date(info.lease_expires_at) }}</small></div>
       <div class="stat"><span>计划样本</span><strong>{{ info.planned_count }}</strong></div>
       <div class="stat"><span>成功评测项</span><strong>{{ info.result ? completedCount : '—' }}</strong></div>
-      <div class="stat"><span>推理设备</span><strong>{{ info.device }}</strong></div>
+      <div class="stat"><span>服务器 / 推理设备</span><strong>{{ info.node_label || nodeLabel(reference.node_id) }}</strong><small>{{ info.device }} · {{ gpuProvenance(info.device, info.execution_node?.gpu_uuid) }}</small></div>
       <div class="stat"><span>任务路径</span><strong>{{ taskName(info.task_protocol) }}</strong><small v-if="info.task_protocol">{{ weightName(info.task_protocol) }}</small></div>
     </div>
     <p v-if="info.last_error" class="notice error" role="status">最近一次执行恢复信息：{{ info.last_error }}</p>
     <div v-if="running" class="card working" role="status"><Activity :size="22"/><div>
       <h2>{{ statusName[info.status] }}<span v-if="info.progress?.label"> · {{ info.progress.label }}</span></h2>
-      <p>工作台会自动刷新。提交于 {{ date(info.created_at) }}。<span v-if="info.worker_id"> 执行进程 {{ info.worker_id }}。</span></p>
+      <p>{{ info.node_label || nodeLabel(reference.node_id) }} · 工作台会自动刷新。提交于 {{ date(info.created_at) }}。<span v-if="info.worker_id"> 执行进程 {{ info.worker_id }}。</span></p>
       <div v-if="info.progress" class="phase-progress">
         <progress :value="info.progress.phase_index" :max="info.progress.phase_count"></progress>
         <small>阶段 {{ info.progress.phase_index }} / {{ info.progress.phase_count }} · 更新于 {{ date(info.progress.updated_at) }}</small>
@@ -330,6 +353,7 @@ async function downloadPackage() {
   </template>
 
   <template v-if="summary">
+    <AiAnalysis :runs="[reference]" />
     <section v-if="taskFamily" ref="evidenceSection" class="card evidence-card task-gallery spaced anchor">
       <div class="section-heading"><div class="section-icon"><Images :size="18"/></div><div>
         <h2>{{ taskFamily === 'detection' ? '目标检测可视化' : '语义分割可视化' }}<span v-if="evidence"> · {{ evidence.sample_id }}</span></h2>
@@ -478,12 +502,14 @@ async function downloadPackage() {
       <p v-if="reportError" class="notice error" role="alert">{{ reportError }}</p>
       <div class="toolbar exports">
         <button class="button solid" :disabled="reportBusy" @click="downloadReport"><Download :size="16"/> {{ reportBusy ? '正在生成…' : '下载 HTML' }}</button>
-        <a class="button outline" :href="runApi(reference, '/snapshot')"><FileJson :size="16"/> 快照 JSON</a>
-        <a v-for="name in summary.result?.csv || []" :key="name" class="button outline" :href="runApi(reference, '/csv/' + name.replace('.csv', ''))">{{ csvNames[name] || name }}</a>
+        <button class="button outline" @click="downloadFile('/snapshot', reference.id + '.json')"><FileJson :size="16"/> 快照 JSON</button>
+        <button v-for="name in summary.result?.csv || []" :key="name" class="button outline"
+          @click="downloadFile('/csv/' + name.replace('.csv', ''), name)">{{ csvNames[name] || name }}</button>
       </div>
       <details class="run-provenance"><summary>运行协议与摘要</summary>
         <dl class="key-values digest-grid">
           <dt>清单 SHA-256</dt><dd>{{ summary.manifest_sha256 }}</dd>
+          <dt>执行节点</dt><dd>{{ summary.execution_node?.label || nodeLabel(reference.node_id) }} · {{ gpuProvenance(summary.device, summary.execution_node?.gpu_uuid) }}</dd>
           <dt>融合权重</dt><dd>{{ summary.model_sha256 || '无独立权重' }}</dd>
           <dt v-if="summary.task_protocol">任务权重</dt><dd v-if="summary.task_protocol">{{ summary.task_protocol.weight_sha256 || '无独立权重' }}</dd>
           <dt v-if="summary.task_protocol?.config_sha256">下游配置</dt><dd v-if="summary.task_protocol?.config_sha256">{{ summary.task_protocol.config_sha256 }}</dd>

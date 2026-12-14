@@ -139,6 +139,7 @@ class Review:
         return document
 
     def summary(self):
+        from .training import training_facts
         task = {}
         for key, value in self.task().items():
             task[key] = {field: item for field, item in value.items() if field not in {"samples", "pr_curves"}}
@@ -156,6 +157,7 @@ class Review:
             "dataset_version": self.snapshot["dataset_version"],
             "seed": self.snapshot["seed"], "metric_runtime": self.snapshot["metric_runtime"],
             "model_sha256": self.snapshot["model"]["weight_sha256"],
+            "training": training_facts(self.snapshot),
             "protocol_version": self.snapshot["protocol_version"],
         }
 

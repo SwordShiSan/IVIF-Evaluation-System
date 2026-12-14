@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 import os
 from uuid import uuid4
 
-from sqlalchemy import JSON, Column, Integer, MetaData, String, Table, create_engine, select
+from sqlalchemy import JSON, Column, Integer, MetaData, String, Table, UniqueConstraint, create_engine, func, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.engine import URL
 from sqlalchemy.pool import NullPool
@@ -13,6 +13,42 @@ from sqlalchemy.pool import NullPool
 schema = MetaData()
 models = Table("model_packages", schema,
                Column("id", String, primary_key=True), Column("package", JSON, nullable=False))
+algorithm_catalog = Table(
+    "algorithm_catalog", schema,
+    Column("model_id", String, primary_key=True),
+    Column("algorithm_id", String, nullable=False),
+    Column("version", String, nullable=False),
+    Column("status", String, nullable=False),
+    Column("metadata", JSON, nullable=False),
+    Column("created_at", String, nullable=False),
+    Column("updated_at", String, nullable=False),
+    UniqueConstraint("algorithm_id", "version", name="uq_algorithm_catalog_version"),
+)
+dataset_catalog = Table(
+    "dataset_catalog", schema,
+    Column("release_id", String, primary_key=True),
+    Column("dataset_id", String, nullable=False),
+    Column("version", String, nullable=False),
+    Column("status", String, nullable=False),
+    Column("manifest_sha256", String, nullable=False),
+    Column("manifest_path", String, nullable=False),
+    Column("source", JSON, nullable=False),
+    Column("cleaning_report", JSON, nullable=False),
+    Column("created_at", String, nullable=False),
+    Column("published_at", String),
+    Column("updated_at", String, nullable=False),
+    UniqueConstraint("dataset_id", "version", name="uq_dataset_catalog_version"),
+)
+asset_jobs = Table(
+    "asset_jobs", schema,
+    Column("id", String, primary_key=True),
+    Column("kind", String, nullable=False),
+    Column("status", String, nullable=False),
+    Column("payload", JSON, nullable=False),
+    Column("result", JSON),
+    Column("created_at", String, nullable=False),
+    Column("updated_at", String, nullable=False),
+)
 previews = Table("previews", schema,
                  Column("id", String, primary_key=True), Column("snapshot", JSON, nullable=False))
 runs = Table(
@@ -69,8 +105,9 @@ class RunStore:
             connection.execute(insert(table).values(id=key, **values).on_conflict_do_nothing())
 
     def get(self, table, key):
+        primary_key, = table.primary_key.columns
         with self.engine.connect() as connection:
-            row = connection.execute(select(table).where(table.c.id == key)).mappings().first()
+            row = connection.execute(select(table).where(primary_key == key)).mappings().first()
             return dict(row) if row else None
 
     def by_request(self, request_key):
@@ -91,12 +128,13 @@ class RunStore:
                 select(runs).where(runs.c.request_key == request_key)
             ).mappings().one())
 
-    def claim(self, worker_id="worker", *, lease_seconds=30, max_attempts=2):
+    def claim(self, worker_id="worker", *, lease_seconds=30, max_attempts=2, device=None):
         timestamp = datetime.now(timezone.utc)
         current = timestamp.isoformat()
         expires = (timestamp + timedelta(seconds=lease_seconds)).isoformat()
         token = uuid4().hex
         with self.engine.begin() as connection:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
             # Runs that have exhausted their attempts become terminal instead of remaining stuck.
             connection.execute(runs.update().where(
                 runs.c.status == "RUNNING", runs.c.lease_expires_at < current,
@@ -106,6 +144,14 @@ class RunStore:
             eligible = ((runs.c.status == "QUEUED") | (
                 (runs.c.status == "RUNNING") & (runs.c.lease_expires_at < current)
                 & (runs.c.attempt_count < max_attempts)))
+            if device is not None:
+                active = connection.execute(select(runs.c.id).where(
+                    runs.c.status == "RUNNING", runs.c.lease_expires_at >= current,
+                    func.json_extract(runs.c.snapshot, "$.device") == device,
+                ).limit(1)).first()
+                if active:
+                    return None
+                eligible = eligible & (func.json_extract(runs.c.snapshot, "$.device") == device)
             first = select(runs.c.id).where(eligible).order_by(runs.c.created_at, runs.c.id).limit(1).scalar_subquery()
             row = connection.execute(
                 runs.update().where(runs.c.id == first, eligible)
@@ -114,6 +160,29 @@ class RunStore:
                         attempt_count=runs.c.attempt_count + 1, updated_at=current).returning(runs)
             ).mappings().first()
             return dict(row) if row else None
+
+    def cancel_queued(self, run_id):
+        timestamp = now()
+        with self.engine.begin() as connection:
+            result = connection.execute(runs.update().where(
+                runs.c.id == run_id, runs.c.status == "QUEUED",
+            ).values(status="CANCELLED", worker_id=None, lease_token=None, lease_expires_at=None,
+                     updated_at=timestamp))
+            return result.rowcount == 1
+
+    def device_queue_counts(self):
+        counts = {}
+        with self.engine.connect() as connection:
+            rows = connection.execute(select(runs.c.status, runs.c.snapshot).where(
+                runs.c.status.in_(("QUEUED", "RUNNING")),
+            )).all()
+        for status, snapshot in rows:
+            device = snapshot.get("device") if isinstance(snapshot, dict) else None
+            if not isinstance(device, str):
+                continue
+            row = counts.setdefault(device, {"queued_runs": 0, "running_runs": 0})
+            row["queued_runs" if status == "QUEUED" else "running_runs"] += 1
+        return counts
 
     def renew(self, run_id, lease_token, *, lease_seconds=30):
         timestamp = datetime.now(timezone.utc)

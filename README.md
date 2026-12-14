@@ -4,9 +4,14 @@
 
 - [backend](backend/README.md) 包含数据登记、模型评测 API、worker 和测试说明。
 - [工作台使用说明](backend/USER-GUIDE.md) 记录模型登记、数据选择、设备、结果查阅和导出流程。
+- 算法和数据集扩展入口、暂存目录约束及发布口径见 [目录管理说明](backend/USER-GUIDE.md#算法与数据集目录管理)。
+- 新增数据候选、官方来源和许可/谱系核验项见 [数据集候选登记表](backend/DATASET-CANDIDATE-REGISTER.md)。
+- [资产目录与数据导入验收记录](backend/ASSET-CATALOG-ACCEPTANCE.md) 记录目录管理实现、TNO/VIFB 本地真实评测、环境限制和未完成项。
+- [AI 接入与分析验收](backend/AI-PHASE-VALIDATION.md) 记录 DeepSeek 导入、脚本自动修复、隔离试跑和原生模型验收状态。
 - [frontend](frontend/README.md) 包含工作台构建、历史目录设置与浏览器验收说明。
 - [校园网部署](backend/STAGE7-OPERATIONS.md) 包含 SSH 访问、服务管理与备份恢复说明。
 - [功能核查与完善计划](功能核查与完善计划.md) 记录五个数据集的全量口径、已部署范围、报告实测结果与后续验收条件。
+- [下一阶段完善方向](下一阶段完善方向.md) 规划 AI 算法接入与结果分析、训练来源与公平比较、测试数据扩充和多服务器 GPU 评测。
 - 完整测试资产包可由 `backend/scripts/package_full_assets.py` 生成。摘要验证入口为 `backend/scripts/verify_asset_release.py`。
 - [openspec](openspec/) 保存规范和实施记录。
 

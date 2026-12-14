@@ -12,7 +12,7 @@ from .run_inputs import RunInputError
 from .run_store import models, runs
 
 
-STATUSES = ("QUEUED", "RUNNING", "SUCCEEDED", "PARTIAL", "FAILED")
+STATUSES = ("QUEUED", "RUNNING", "SUCCEEDED", "PARTIAL", "FAILED", "CANCELLED")
 SUMMARY_FIELDS = ("id", "status", "created_at", "updated_at", "result", "snapshot", "progress")
 
 

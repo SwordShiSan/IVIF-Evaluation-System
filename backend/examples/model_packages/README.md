@@ -55,4 +55,10 @@ python -m evaluation.model_verify_adafusion --manifest "../../运行产物/阶�
 
 ## 像素平均融合
 
-将 `pixel_average` 复制到模型根目录，注册其中的 `adapter.py`，主权重设为空。该模型在所选设备上对两张 RGB 图逐通道取整数平均值，向下取整。
+将 `pixel_average` 复制到模型根目录，注册其中的 `adapter.py`，主权重设为空。CPU 使用 NumPy，CUDA 使用 PyTorch；两种实现都将两张 RGB 图逐通道相加后整除 2，向下取整。CPU 路径不依赖 PyTorch，便于在无 Docker 的受控本机环境中验收传统融合指标。
+
+## AI 导入 few-shot 示例
+
+AI 导入会根据新算法源码中检测到的输入模态、颜色变换、权重格式和推理行为，动态选取最多两个示例；示例提供可核对的实现事实，不替代对新算法源码和权重的分析。
+
+当前示例包括 AdaFusion、DeFusion、ReCoNet 和 [MMIF-EMMA](emma/README.md)。EMMA 示例记录了灰度红外、可见光 RGB/Y 通道、YCbCr 色度恢复、32 倍数分块处理和设备选择等可复用模式。其单样本隔离导入与作者输出对照结果见[资产验收记录](../../ASSET-CATALOG-ACCEPTANCE.md#2026-12-12-mmif-emma-ai-导入与作者输出对照)；示例包不含论文源码权重，也不是针对某个算法定制的系统提示词。

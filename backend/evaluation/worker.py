@@ -53,7 +53,10 @@ logger = logging.getLogger(__name__)
 
 def _model_outputs(settings, snapshot, attempt, staging):
     directory, weight = verify_package(settings, snapshot["model"])
-    package_copy = staging / "package"
+    generated = directory.parent.name.casefold() == "ai-generated"
+    package_copy = staging / "ai-generated" / directory.name if generated else staging / "package"
+    if generated:
+        package_copy.parent.mkdir()
     shutil.copytree(directory, package_copy, symlinks=True)
     if directory_digest(package_copy) != snapshot["model"]["code_sha256"]:
         raise RunInputError("Model package changed during staging")
@@ -454,10 +457,10 @@ def _lease_options():
             max(60, int(os.getenv("IVIF_WORKER_RUN_TIMEOUT_SECONDS", "7200"))))
 
 
-def _claim(settings, store):
+def _claim(settings, store, device=None):
     lease, attempts, _ = _lease_options()
     return store.claim(f"{os.getenv('HOSTNAME', 'worker')}:{os.getpid()}:{uuid4().hex[:8]}",
-                       lease_seconds=lease, max_attempts=attempts)
+                       lease_seconds=lease, max_attempts=attempts, device=device)
 
 
 def cleanup_stale_attempts(settings, store):
@@ -510,10 +513,10 @@ def _finish_attempt(store, run, status, result):
     return False
 
 
-def work_once(settings, store):
+def work_once(settings, store, *, device=None):
     """Synchronous worker entrypoint retained for deterministic unit tests."""
     lease_seconds, max_attempts, _ = _lease_options()
-    run = _claim(settings, store)
+    run = _claim(settings, store, device)
     if run is None:
         return False
     stopped = Event()
@@ -549,13 +552,27 @@ def _attempt_child(configuration_path):
     response.write_text(json.dumps({"status": status, "result": result}, ensure_ascii=False), encoding="utf-8")
 
 
-def supervised_work_once(settings, store):
+def supervised_work_once(settings, store, *, device=None):
     """Run a lease-fenced attempt in a child process the supervisor can terminate."""
     lease_seconds, max_attempts, timeout_seconds = _lease_options()
     cleanup_stale_attempts(settings, store)
-    run = _claim(settings, store)
+    if device and device.startswith("cuda:"):
+        queued = store.device_queue_counts().get(device, {}).get("queued_runs", 0)
+        if not queued:
+            return False
+        from .fleet import gpu_has_memory
+        if not gpu_has_memory(device):
+            return False
+    run = _claim(settings, store, device)
     if run is None:
         return False
+    if device and device.startswith("cuda:"):
+        from .fleet import gpu_uuid
+        expected = (run.get("snapshot", {}).get("execution_node") or {}).get("gpu_uuid")
+        actual = gpu_uuid(device)
+        if expected and actual != expected:
+            _finish_attempt(store, run, "FAILED", {"error": "Selected GPU UUID changed after preview"})
+            return True
     control = settings.state_root / "worker-control"
     control.mkdir(parents=True, exist_ok=True)
     token = uuid4().hex
@@ -567,11 +584,14 @@ def supervised_work_once(settings, store):
     started = time.monotonic()
     next_heartbeat = started + max(1, lease_seconds // 3)
     try:
+        environment = os.environ.copy()
+        if device:
+            environment["IVIF_WORKER_DEVICE"] = device
         process = subprocess.Popen([sys.executable, "-B", "-m", "evaluation.worker",
                                     "--attempt-child", str(config_path)],
                                    cwd=Path(__file__).resolve().parents[1],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-                                   text=True, encoding="utf-8", errors="replace")
+                                   text=True, encoding="utf-8", errors="replace", env=environment)
         while process.poll() is None:
             now = time.monotonic()
             if now - started > timeout_seconds:
@@ -622,8 +642,12 @@ def supervised_work_once(settings, store):
 
 
 def main():
+    from .asset_catalog import recover_catalog_jobs, run_catalog_job
+    from .ai_jobs import recover_interrupted_jobs, run_ai_job
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--once", action="store_true", help="Process at most one queued run")
+    parser.add_argument("--device", default=os.getenv("IVIF_WORKER_DEVICE"),
+                        help="Claim only the queue for this CPU or CUDA device")
     parser.add_argument("--attempt-child", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.attempt_child:
@@ -632,10 +656,19 @@ def main():
     settings = Settings.from_env()
     store = RunStore(settings.state_root / "runs.sqlite3")
     if args.once:
-        supervised_work_once(settings, store)
+        if not supervised_work_once(settings, store, device=args.device) and args.device in (None, "cpu") \
+                and not run_ai_job(settings, store):
+            run_catalog_job(settings, store)
         return
+    if args.device in (None, "cpu"):
+        recover_interrupted_jobs(store)
+        recover_catalog_jobs(store)
     while True:
-        if not supervised_work_once(settings, store):
+        did_work = supervised_work_once(settings, store, device=args.device)
+        if args.device in (None, "cpu"):
+            did_work = run_ai_job(settings, store) or did_work
+            did_work = run_catalog_job(settings, store) or did_work
+        if not did_work:
             time.sleep(1)
 
 

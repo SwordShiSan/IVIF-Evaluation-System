@@ -12,14 +12,14 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from evaluation.api import create_app
+from evaluation.api import _nvidia_telemetry, create_app
 from evaluation.datasets import DatasetSpec, write_catalog
 from evaluation.metrics import MetricValue
 from evaluation.model_runner import RunnerError
 from evaluation.run_inputs import Settings
 from evaluation.run_plan import Provider, plan_artifacts
 from evaluation.run_store import RunStore, runs
-from evaluation.worker import _lease_options, cleanup_stale_attempts, work_once
+from evaluation.worker import _lease_options, cleanup_stale_attempts, supervised_work_once, work_once
 
 
 class PlanningTests(unittest.TestCase):
@@ -172,6 +172,13 @@ class RunTests(unittest.TestCase):
         config = self.settings.state_root / status.json["result"]["output_directory"] / "config.json"
         self.assertIsInstance(json.loads(config.read_text(encoding="utf-8"))["samples"][0]["seed"], int)
 
+    def test_node_qualified_run_url_serves_workbench_entry(self):
+        response = self.client.get("/runs/10358/main/" + "a" * 32)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("text/html", response.content_type)
+        self.assertIn(b"IVIF", response.data)
+        response.close()
+
     def test_missing_fusion_remains_in_denominator(self):
         run_id = self.queue()
         with patch("evaluation.worker.infer_model", return_value={"samples": []}):
@@ -198,7 +205,8 @@ class RunTests(unittest.TestCase):
         self.assertEqual(unavailable.json["unavailable"], {"niqe": "cache missing"})
         self.probe_metrics.return_value = {}
         self.probe_device.side_effect = RunnerError("CUDA device cuda:2 is unavailable")
-        unavailable = self.preview(device="cuda:2")
+        with patch("evaluation.api.gpu_uuid", return_value="GPU-22222222-2222-2222-2222-222222222222"):
+            unavailable = self.preview(device="cuda:2")
         self.assertIn("CUDA device cuda:2 is unavailable", unavailable.json["error"])
 
     def test_workers_claim_one_run_once(self):
@@ -206,6 +214,23 @@ class RunTests(unittest.TestCase):
         with ThreadPoolExecutor(max_workers=2) as pool:
             claims = list(pool.map(lambda _: self.store.claim(), range(2)))
         self.assertEqual([item["id"] for item in claims if item], [run_id])
+
+    def test_idle_gpu_worker_does_not_probe_or_initialize_cuda(self):
+        with (patch("evaluation.worker.cleanup_stale_attempts"),
+              patch("evaluation.fleet.gpu_has_memory") as gpu_probe):
+            self.assertFalse(supervised_work_once(self.settings, self.store, device="cuda:0"))
+        gpu_probe.assert_not_called()
+
+    def test_gpu_worker_checks_memory_only_after_a_run_is_queued(self):
+        with patch("evaluation.api.gpu_uuid", return_value="GPU-00000000-0000-0000-0000-000000000000"):
+            preview = self.preview(device="cuda:0")
+        self.assertEqual(preview.status_code, 200, preview.json)
+        run_id = self.submit(preview.json["preview_id"], key="gpu-worker-run").json["run_id"]
+        with (patch("evaluation.worker.cleanup_stale_attempts"),
+              patch("evaluation.fleet.gpu_has_memory", return_value=False) as gpu_probe):
+            self.assertFalse(supervised_work_once(self.settings, self.store, device="cuda:0"))
+        gpu_probe.assert_called_once_with("cuda:0")
+        self.assertEqual(self.client.get(f"/api/runs/{run_id}").json["status"], "QUEUED")
 
     def expire(self, run_id):
         with self.store.engine.begin() as connection:
@@ -306,30 +331,128 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.preview(purpose=[]).status_code, 422)
 
     def test_device_endpoint_reports_timestamped_shared_gpu_telemetry(self):
-        with (patch("evaluation.api.available_cuda_devices", return_value=[
-                {"device": "cuda:2", "name": "RTX Test"}]),
-              patch("evaluation.api.subprocess.run", return_value=type("Result", (), {
-                  "returncode": 0, "stdout": "2, RTX Test, 1536, 24576, 42\n", "stderr": "",
-              })())):
+        uuid = "GPU-22222222-2222-2222-2222-222222222222"
+        with (patch("evaluation.api._cuda_inventory", return_value={
+                  "healthy": [{"device": "cuda:2", "name": "RTX Test", "gpu_uuid": uuid}], "failed": [],
+              }),
+              patch("evaluation.api._nvidia_telemetry", return_value=([{
+                  "physical_index": 4, "gpu_uuid": uuid,
+                  "name": "RTX Test", "memory_used_mb": 1536, "memory_total_mb": 24576,
+                  "memory_free_mb": 23040, "utilization_percent": 42, "telemetry_issue": None,
+              }], None))):
             response = self.client.get("/api/devices")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json["gpu_telemetry"]["scope"], "shared-host")
-        self.assertEqual(response.json["gpu_telemetry"]["devices"][0], {
-            "device": "cuda:2", "name": "RTX Test", "memory_used_mb": 1536,
-            "memory_total_mb": 24576, "utilization_percent": 42,
-        })
+        self.assertEqual(response.json["gpu_telemetry"]["scope"], "local")
+        row = response.json["gpu_telemetry"]["devices"][0]
+        self.assertEqual((row["device"], row["gpu_uuid"], row["memory_used_mb"],
+                          row["memory_free_mb"], row["utilization_percent"], row["status"],
+                          row["physical_index"]),
+                         ("cuda:2", uuid, 1536, 23040, 42, "available", 4))
+        self.assertTrue(row["cuda_healthy"])
+        self.assertTrue(row["recommendable"])
         self.assertTrue(response.json["gpu_telemetry"]["captured_at"])
 
     def test_device_telemetry_keeps_unsupported_values_without_failing(self):
-        with (patch("evaluation.api.available_cuda_devices", return_value=[
-                {"device": "cuda:2", "name": "RTX Test"}]),
-              patch("evaluation.api.subprocess.run", return_value=type("Result", (), {
-                  "returncode": 0, "stdout": "2, RTX Test, N/A, N/A, N/A\n", "stderr": "",
-              })())):
+        uuid = "GPU-33333333-3333-3333-3333-333333333333"
+        with (patch("evaluation.api._cuda_inventory", return_value={
+                  "healthy": [{"device": "cuda:2", "name": "RTX Test", "gpu_uuid": uuid}], "failed": [],
+              }),
+              patch("evaluation.api._nvidia_telemetry", return_value=([{
+                  "physical_index": 4, "gpu_uuid": uuid,
+                  "name": "RTX Test", "memory_used_mb": None, "memory_total_mb": None,
+                  "memory_free_mb": None, "utilization_percent": None, "telemetry_issue": None,
+              }], None))):
             response = self.client.get("/api/devices")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json["gpu_telemetry"]["devices"][0]["memory_used_mb"], None)
-        self.assertEqual(response.json["gpu_telemetry"]["devices"][0]["utilization_percent"], None)
+        row = response.json["gpu_telemetry"]["devices"][0]
+        self.assertEqual(row["memory_used_mb"], None)
+        self.assertEqual(row["utilization_percent"], None)
+        self.assertEqual(row["status"], "unknown")
+
+    def test_device_telemetry_maps_logical_indices_to_physical_gpu_by_uuid(self):
+        physical8 = "GPU-88888888-8888-8888-8888-888888888888"
+        physical9 = "GPU-99999999-9999-9999-9999-999999999999"
+        with (patch("evaluation.api._cuda_inventory", return_value={
+                  "healthy": [
+                      {"device": "cuda:7", "name": "RTX 3090", "gpu_uuid": physical8},
+                      {"device": "cuda:8", "name": "RTX 3090", "gpu_uuid": physical9},
+                  ], "failed": [],
+              }),
+              patch("evaluation.api._nvidia_telemetry", return_value=([{
+                  "physical_index": 8, "gpu_uuid": physical8, "name": "RTX 3090",
+                  "memory_used_mb": 100, "memory_total_mb": 24576, "memory_free_mb": 24476,
+                  "utilization_percent": 0, "telemetry_issue": None,
+              }, {
+                  "physical_index": 9, "gpu_uuid": physical9, "name": "RTX 3090",
+                  "memory_used_mb": 200, "memory_total_mb": 24576, "memory_free_mb": 24376,
+                  "utilization_percent": 2, "telemetry_issue": None,
+              }, {
+                  "physical_index": 7, "gpu_uuid": None, "name": "",
+                  "memory_used_mb": None, "memory_total_mb": None, "memory_free_mb": None,
+                  "utilization_percent": None, "telemetry_issue": "Unknown device handle",
+              }], "nvidia-smi reported an inaccessible physical GPU"))):
+            response = self.client.get("/api/devices")
+        self.assertEqual(response.status_code, 200)
+        rows = {row["device"]: row for row in response.json["gpu_telemetry"]["devices"]}
+        self.assertEqual((rows["cuda:7"]["physical_index"], rows["cuda:7"]["gpu_uuid"]), (8, physical8))
+        self.assertEqual((rows["cuda:8"]["physical_index"], rows["cuda:8"]["gpu_uuid"]), (9, physical9))
+        self.assertEqual(rows["physical:7"]["status"], "unavailable")
+        self.assertFalse(rows["physical:7"]["cuda_healthy"])
+
+    def test_nvidia_telemetry_fallback_isolates_failed_gpu_and_keeps_its_uuid(self):
+        healthy_uuid = "GPU-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        failed_uuid = "GPU-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        queried = []
+
+        def run(command, **_kwargs):
+            if len(command) > 1 and command[1].startswith("--query-gpu="):
+                return subprocess.CompletedProcess(command, 1, "", "one GPU is unreachable")
+            if len(command) > 1 and command[1] == "-L":
+                return subprocess.CompletedProcess(command, 0,
+                    f"GPU 0: RTX A (UUID: {healthy_uuid})\nGPU 1: RTX B (UUID: {failed_uuid})\n", "")
+            if len(command) > 1 and command[1] == "-i":
+                index = int(command[2])
+                queried.append(index)
+                if index == 0:
+                    return subprocess.CompletedProcess(command, 0,
+                        f"0, {healthy_uuid}, RTX A, 10, 24576, 24566, 4\n", "")
+                return subprocess.CompletedProcess(command, 1, "", "Unknown GPU handle")
+            raise AssertionError(f"unexpected nvidia-smi command: {command}")
+
+        with patch("evaluation.api.subprocess.run", side_effect=run):
+            rows, issue = _nvidia_telemetry()
+        self.assertIn("one GPU is unreachable", issue)
+        self.assertEqual(set(queried), {0, 1})
+        by_uuid = {row["gpu_uuid"]: row for row in rows}
+        self.assertEqual(by_uuid[healthy_uuid]["memory_free_mb"], 24566)
+        self.assertEqual(by_uuid[failed_uuid]["physical_index"], 1)
+        self.assertEqual(by_uuid[failed_uuid]["telemetry_issue"], "Unknown GPU handle")
+
+    def test_queued_run_can_be_cancelled_and_is_not_claimed(self):
+        run_id = self.queue()
+        response = self.client.post(f"/api/runs/{run_id}/cancel", json={})
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(response.json["status"], "CANCELLED")
+        self.assertFalse(work_once(self.settings, self.store))
+        self.assertEqual(self.client.get(f"/api/runs/{run_id}").json["status"], "CANCELLED")
+
+    def test_running_run_rejects_queued_only_cancellation(self):
+        run_id = self.queue()
+        self.assertEqual(self.store.claim("cpu-worker", device="cpu")["id"], run_id)
+        response = self.client.post(f"/api/runs/{run_id}/cancel", json={})
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.client.get(f"/api/runs/{run_id}").json["status"], "RUNNING")
+
+    def test_excluded_gpu_is_rejected_before_slow_preview_probe(self):
+        uuid = "GPU-7a5327a4-2b2c-b9db-d0d5-075f5f1d6125"
+        with (patch.dict(os.environ, {"IVIF_GPU_EXCLUDED_UUIDS": uuid}),
+              patch("evaluation.api.gpu_uuid", return_value=uuid),
+              patch("evaluation.api.preview_run") as preview_run):
+            response = self.preview(device="cuda:8")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.json["device"], "cuda:8")
+        self.assertEqual(response.json["gpu_uuid"], uuid)
+        preview_run.assert_not_called()
 
     def test_expired_run_becomes_failed_after_attempt_limit(self):
         run_id = self.queue()

@@ -1,10 +1,15 @@
 <script setup lang="ts">
-import { GitCompareArrows, Layers3, ListChecks, Plus } from 'lucide-vue-next'
+import { Boxes, Database, GitCompareArrows, Layers3, ListChecks, Plus } from 'lucide-vue-next'
+import { onMounted } from 'vue'
 import { RouterLink, RouterView, useRoute } from 'vue-router'
+import { startFleetPolling } from './fleet'
 
 const route = useRoute()
+onMounted(startFleetPolling)
 const nav = [
   { to: '/new', label: '新建评测', icon: Plus },
+  { to: '/algorithms', label: '算法管理', icon: Boxes },
+  { to: '/datasets', label: '数据集管理', icon: Database },
   { to: '/runs', label: '运行记录', icon: ListChecks },
   { to: '/compare', label: '结果比较', icon: GitCompareArrows },
 ]

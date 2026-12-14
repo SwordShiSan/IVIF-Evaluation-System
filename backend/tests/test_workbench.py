@@ -226,8 +226,10 @@ class WorkbenchTests(unittest.TestCase):
         self.assertEqual(file_digest(self.archive_database), before)
 
     def test_legacy_read_only_history_without_progress_column_remains_readable(self):
-        with sqlite3.connect(self.archive_database) as connection:
-            connection.execute("ALTER TABLE runs DROP COLUMN progress")
+        from contextlib import closing
+        with closing(sqlite3.connect(self.archive_database)) as connection:
+            with connection:
+                connection.execute("ALTER TABLE runs DROP COLUMN progress")
         before = file_digest(self.archive_database)
         result = self.client.get("/api/runs?source=previous&purpose=historical").json
         self.assertEqual([row["id"] for row in result["runs"]], [RUN_B])

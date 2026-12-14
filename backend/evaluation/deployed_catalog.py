@@ -10,7 +10,6 @@ import sqlite3
 
 from .auxiliary_assets import attach_auxiliary_inputs, load_auxiliary_manifest, stage_auxiliary_input
 from .datasets import _summarize
-from .dataset_specs import DATASETS
 from .run_inputs import RunInputError, Settings, checked_path, load_manifest, select_samples, stage_asset, stage_sample
 
 
@@ -112,10 +111,14 @@ def deployed_catalog(manifest):
 
 def build_full_inventory(settings):
     """Verify every manifest sample and declared native-task input before publication."""
+    from .asset_catalog import published_dataset_ids
+    from .run_store import RunStore
+
+    store = RunStore(settings.state_root / "runs.sqlite3")
     inventory = {"schema_version": 2}
     auxiliary = {}
-    for spec in DATASETS:
-        manifest = load_manifest(settings, spec.dataset_id)
+    for dataset_id in published_dataset_ids(settings, store):
+        manifest = load_manifest(settings, dataset_id)
         entry = {
             "manifest_sha256": manifest["manifest_sha256"],
             "sample_keys": [],
@@ -124,10 +127,10 @@ def build_full_inventory(settings):
         }
         if manifest["protocol"]["label_format"]:
             entry["asset_kinds"].append("label")
-        if spec.dataset_id in ("m3fd", "fmb"):
+        if dataset_id in ("m3fd", "fmb"):
             if settings.auxiliary_root is None:
-                raise RunInputError(f"IVIF_AUX_ROOT is required for native {spec.dataset_id} evaluation")
-            auxiliary[spec.dataset_id] = load_auxiliary_manifest(settings.auxiliary_root, manifest)
+                raise RunInputError(f"IVIF_AUX_ROOT is required for native {dataset_id} evaluation")
+            auxiliary[dataset_id] = load_auxiliary_manifest(settings.auxiliary_root, manifest)
             entry["asset_kinds"].extend(("vis_sam", "inf_sam"))
 
         for scope, contents in manifest["scopes"].items():
@@ -141,15 +144,15 @@ def build_full_inventory(settings):
                     stage_sample(settings.data_root, sample)
                     if raw.get("label"):
                         stage_asset(settings.data_root, sample, "label")
-                    if spec.dataset_id in ("m3fd", "fmb"):
+                    if dataset_id in ("m3fd", "fmb"):
                         names = attach_auxiliary_inputs(
-                            auxiliary[spec.dataset_id], sample, ("vis_sam", "inf_sam")
+                            auxiliary[dataset_id], sample, ("vis_sam", "inf_sam")
                         )
                         for name, asset in names.items():
                             stage_auxiliary_input(settings.auxiliary_root, name, asset)
                 except (KeyError, OSError, ValueError) as error:
                     raise RunInputError(
-                        f"Incomplete asset {spec.dataset_id}/{scope}/{raw.get('condition')}/"
+                        f"Incomplete asset {dataset_id}/{scope}/{raw.get('condition')}/"
                         f"{raw.get('sample_id')}: {error}"
                     ) from error
                 scope_keys.append(raw["sample_key"])
@@ -157,7 +160,7 @@ def build_full_inventory(settings):
                     condition_keys[raw["condition"]].append(raw["sample_key"])
 
             if len(scope_keys) != len(set(scope_keys)):
-                raise RunInputError(f"Duplicate sample keys in {spec.dataset_id}/{scope}")
+                raise RunInputError(f"Duplicate sample keys in {dataset_id}/{scope}")
             entry["sample_keys"].extend(scope_keys)
             scope_record = {
                 "sample_keys": scope_keys,
@@ -179,9 +182,9 @@ def build_full_inventory(settings):
                 }
             entry["scopes"][scope] = scope_record
         if len(entry["sample_keys"]) != len(set(entry["sample_keys"])):
-            raise RunInputError(f"Duplicate sample keys across scopes in {spec.dataset_id}")
+            raise RunInputError(f"Duplicate sample keys across scopes in {dataset_id}")
         entry["sample_keys"].sort()
-        inventory[spec.dataset_id] = entry
+        inventory[dataset_id] = entry
     return inventory
 
 
@@ -206,7 +209,7 @@ def build_inventory(settings, state):
         config = json.loads((directory / "config.json").read_bytes())
         dataset = config["dataset_id"]
         if dataset not in manifests:
-            manifests[dataset] = load_manifest(settings, dataset)
+            manifests[dataset] = load_manifest(settings, dataset, config.get("dataset_version"))
         manifest = manifests[dataset]
         if manifest["manifest_sha256"] != config["manifest_sha256"]:
             raise RunInputError(f"Run and catalog digest differ for {dataset}")
