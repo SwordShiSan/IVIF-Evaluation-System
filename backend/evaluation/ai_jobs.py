@@ -69,13 +69,22 @@ def import_payload(settings, body, store=None):
 
 
 def run_ai_job(settings, store):
+    claimed = None
     with store.engine.begin() as connection:
-        first = select(jobs.c.id).where(jobs.c.status == "QUEUED").order_by(
-            jobs.c.created_at, jobs.c.id).limit(1).scalar_subquery()
-        row = connection.execute(jobs.update().where(jobs.c.id == first, jobs.c.status == "QUEUED")
-                                 .values(status="RUNNING").returning(jobs)).mappings().first()
-    if not row:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        candidate = connection.execute(select(jobs).where(jobs.c.status == "QUEUED").order_by(
+            jobs.c.created_at, jobs.c.id).limit(1)).mappings().first()
+        if candidate:
+            updated = connection.execute(jobs.update().where(
+                jobs.c.id == candidate["id"], jobs.c.status == "QUEUED",
+            ).values(status="RUNNING"))
+            if updated.rowcount == 1:
+                claimed = dict(connection.execute(select(jobs).where(
+                    jobs.c.id == candidate["id"],
+                )).mappings().one())
+    if claimed is None:
         return False
+    row = claimed
     try:
         if row["kind"] == "analysis":
             status, result = "SUCCEEDED", analyze(row["payload"])

@@ -28,7 +28,9 @@ MODEL_INPUTS = frozenset({"infrared", "visible"})
 AUXILIARY_INPUTS = frozenset({"inf_sam", "vis_sam"})
 DOWNSTREAM_ARTIFACTS = {"detection": "detections", "segmentation": "segmentation_mask"}
 MODEL_ARTIFACTS = {"fused_image": ("fused", ".png"), "detections": ("detections", ".json"),
-                   "segmentation_mask": ("segmentation", ".png")}
+                   "segmentation_mask": ("segmentation", ".png"),
+                   "enhanced_visible": ("preprocessed", ".png"),
+                   "enhanced_infrared": ("preprocessed", ".png")}
 BOOTSTRAP = Path(__file__).with_name("model_bootstrap.py")
 DESCRIBE_TIMEOUT = max(1, int(os.getenv("IVIF_DESCRIBE_TIMEOUT_SECONDS", "120")))
 
@@ -413,17 +415,23 @@ def _context_validation_error(item):
             return f"{key} must be a canonical lowercase ID (1-60 letters, digits, or hyphens; no path separators)"
     if not _names(item["inputs"], MODEL_INPUTS | AUXILIARY_INPUTS | {"fused_image"}):
         return "inputs must be a non-empty list of unique supported input names"
-    if not (MODEL_INPUTS <= set(item["inputs"]) and "fused_image" not in item["inputs"]
-            or item["inputs"] == ["fused_image"]):
-        return "inputs must include both infrared and visible, or be exactly ['fused_image']"
     if not _names(item["artifacts"], MODEL_ARTIFACTS):
         return "artifacts must be a non-empty list of unique supported artifact names"
+    input_set, artifact_set = set(item["inputs"]), set(item["artifacts"])
+    source_pair = MODEL_INPUTS <= input_set and "fused_image" not in input_set
+    fused_only = item["inputs"] == ["fused_image"]
+    preprocessor = (len(input_set) == 1 and input_set <= MODEL_INPUTS
+                    and artifact_set == {"enhanced_" + next(iter(input_set))})
+    if not (source_pair or fused_only or preprocessor):
+        return "inputs must be an infrared-visible pair, exactly ['fused_image'], or one modality with its enhanced output"
+    if (artifact_set & {"enhanced_visible", "enhanced_infrared"}) and not preprocessor:
+        return "enhanced image outputs require their matching single-modality input"
     classes = item["classes"]
     if not isinstance(classes, list) or any(not isinstance(name, str) or not name for name in classes):
         return "classes must be a list of non-empty class names"
     if len(set(classes)) != len(classes):
         return "classes must not contain duplicates"
-    if not classes and set(item["artifacts"]) != {"fused_image"}:
+    if not classes and artifact_set not in ({"fused_image"}, {"enhanced_visible"}, {"enhanced_infrared"}):
         return "task contexts that emit detections or segmentation masks require a class protocol"
     return None
 
@@ -434,8 +442,14 @@ def _valid_context(item):
 
 def validate_description(description):
     if set(description) == {"inputs", "artifacts"}:
-        if _names(description["inputs"], MODEL_INPUTS) and _names(description["artifacts"], MODEL_ARTIFACTS):
-            return
+        if (_names(description["inputs"], MODEL_INPUTS)
+                and _names(description["artifacts"], MODEL_ARTIFACTS)):
+            inputs, artifacts = set(description["inputs"]), set(description["artifacts"])
+            source_pair = inputs == MODEL_INPUTS and "fused_image" in artifacts
+            preprocessor = (len(inputs) == 1 and inputs <= MODEL_INPUTS
+                            and artifacts == {"enhanced_" + next(iter(inputs))})
+            if source_pair or preprocessor:
+                return
     if set(description) == {"contexts"}:
         contexts = description["contexts"]
         if (isinstance(contexts, list) and contexts and all(_valid_context(item) for item in contexts)

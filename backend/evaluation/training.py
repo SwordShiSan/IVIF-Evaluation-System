@@ -46,6 +46,9 @@ def training_declaration(value, digest):
     if input_domain is not None and (not isinstance(input_domain, str)
                                      or input_domain not in {"source_pair", "fused_image"}):
         raise RunInputError("Invalid model input domain in training declaration")
+    evaluation_profile = value.get("evaluation_profile", "standard")
+    if evaluation_profile not in {"standard", "generalization"}:
+        raise RunInputError("Invalid evaluation profile in training declaration")
     if role == "downstream_baseline" and input_domain != "fused_image":
         raise RunInputError("A downstream baseline must declare fused_image input")
     datasets = value.get("datasets", [])
@@ -67,7 +70,8 @@ def training_declaration(value, digest):
         entries.append(entry)
     entries.sort(key=lambda row: tuple(value or "" for value in row.values()))
     return {"schema_version": 1, "status": status, "weight_sha256": digest,
-            "source": "user", "role": role, "input_domain": input_domain, "datasets": entries}
+            "source": "user", "role": role, "input_domain": input_domain,
+            "evaluation_profile": evaluation_profile, "datasets": entries}
 
 
 def training_facts(snapshot):
@@ -94,7 +98,10 @@ def training_facts(snapshot):
         rows = declaration["datasets"]
         dataset = snapshot["dataset_id"]
         same = [row for row in rows if row["dataset_id"] == dataset]
-        if declaration["status"] == "untrained":
+        if declaration.get("evaluation_profile") == "generalization":
+            category = "declared_generalization"
+            relation = "generalization"
+        elif declaration["status"] == "untrained":
             category = "untrained"
             relation = "untrained"
         elif declaration["status"] != "declared":
@@ -121,13 +128,16 @@ def training_facts(snapshot):
             category = "unknown"
             relation = "unknown"
         return declaration | {"relation": relation, "category": category,
-                              "category_label": labels[category],
+                              "category_label": ("泛化性方法（训练来源不作准入限制）"
+                                                 if category == "declared_generalization" else labels[category]),
                               "possible_overlap": category in {
                                   "same_dataset_same_split", "same_dataset_split_unknown"}}
 
     downstream = snapshot.get("downstream")
+    preprocessor = snapshot.get("preprocessor")
     return {"fusion": fact(snapshot["model"]),
-            "downstream": fact(downstream["model"]) if downstream else None}
+            "downstream": fact(downstream["model"]) if downstream else None,
+            "preprocessor": fact(preprocessor["model"]) if preprocessor else None}
 
 
 def comparison_training_signature(snapshot, task):
@@ -136,4 +146,5 @@ def comparison_training_signature(snapshot, task):
     entries = [facts["fusion"]]
     if task and facts["downstream"]:
         entries.append(facts["downstream"])
-    return [(item["category"], item["status"], item["datasets"]) for item in entries]
+    return [(item["category"], item["status"], item["datasets"], item.get("evaluation_profile", "standard"))
+            for item in entries]

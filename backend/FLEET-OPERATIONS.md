@@ -28,6 +28,8 @@ Windows PowerShell 从仓库执行：
 
 打开 `http://127.0.0.1:18080`，使用已有工作台凭据登录。浏览器由 10358 页面取得短时访问 token，并直接访问 10343/10354 的本地转发端口；认证仍由 Basic 登录保护，token 不进入 query string。远端 Web 只监听回环地址。网页首次访问使用 Basic 登录框；API 的失效 token 返回 JSON 403，不再触发 Basic 登录框，避免跨节点请求错误时重复弹窗。
 
+浏览器会省略同源 GET 的 `Origin` 请求头。节点收到有效 Bearer token 但没有该头时，服务端用当前请求自身的 `host_url` 作为 token 来源校验；带有 `Origin` 的跨端口请求仍严格匹配 token 绑定来源。若页面出现 `Node access token expired or invalid`，先确认三条隧道与三个 Web 服务状态，并检查浏览器访问的主机名/端口是否与允许来源一致。
+
 ## NAS 环境准备
 
 所有脚本显式限制在 `/nas/lailihao103/projects/IVIF-Evaluation-System-Stage6`。不要将项目、数据库、pip/uv 缓存、图像临时文件、日志或模型缓存写入系统盘。先在 glibc 最旧的 10354 上创建共享解释器：

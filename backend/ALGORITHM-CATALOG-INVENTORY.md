@@ -1,16 +1,16 @@
 # 算法目录接入盘点
 
-盘点日期：2026-12-09
+原始盘点日期：2026-12-09；生产发布复核：2026-12-15
 原生代码位置：`评测系统/算法/`（不进入 Git 的论文与算法资产目录）。
 目的：安排 AI 接入和评测验收批次，不把目录存在、发现权重或代码能导入等同于模型已通过评测。
 
-## 2026-12-14 收尾状态
+## 2026-12-15 生产发布状态
 
-- **生产融合算法：** 三台评测节点的 `/api/model-packages` 均只公开 AdaFusion、MTFusion、Pixel average 三个融合模型；每台另公开 M3FD YOLO、FMB SegFormer、MSRS SegFormer 三个下游评价器。旧运行时登记版本已退休但保留历史记录。本轮按 checkpoint SHA 补录 AdaFusion 的 DDL-12 来源、MTFusion 的 M3FD/FMB/RGBT-CC 来源及三个下游基准的融合图训练域；数据集声明不包含用户未提供的 split。Pixel average 为无参数基线，标记 `untrained`。训练来源仅作解释，不阻止评测或测试协议兼容的比较。
-- **MTFusion：** 生产包是预置原生适配，不依赖 DeepSeek 生成代码；M3FD 六类检测和 FMB 十五类分割都可使用真实 SAM 输入进行评测。MTFusion 的 AI 自动生成适配器仍暂缓。
-- **下游默认权重：** AdaFusion 和 Pixel average 在 M3FD/FMB/MSRS 上可以级联到各自兼容评价器。三节点共用 NAS 上的默认绑定文件 `/nas/lailihao103/projects/IVIF-Evaluation-System-Stage6/state/downstream-defaults.json`；旧文件曾指向已退休 YOLO ID，已更新为当前正式包，并保留 `downstream-defaults.pre-closeout-20261214.json` 备份。三台服务器上的 CPU 预检均确认默认 YOLO/SegFormer ID、任务协议和指标计划一致。
-- **节点与数据目录：** 三台服务器的正式模型 ID、11 个数据集及 15 个基础范围一致；含 DDL-12/TNO 条件项的 34 个范围选择端点逐节点检查成功。实际清单合计 12,846 个已部署样本。当前逐节点可评测性和已知边界详见[最终收尾与验收记录](FINAL-CLOSEOUT.md)。
-- **范围结论：** 生产模型选择器中的 3 个融合模型和 3 个默认下游任务评价器都已接入。其他本地源码候选及只有隔离 AI 试验记录的模型没有全部发布；它们的权重用途/协议/来源缺项列在本盘点后文，不能写成已全部生产可评。
+- **生产模型目录：** 三节点选择器已同步 20 个模型包：16 个纯融合方法版本、DFPIR 可选前置预处理器、M3FD YOLO/FMB SegFormer/MSRS SegFormer 三个下游基准。来源未知的模型仍可评测。重复或失败的临时版本已退休并保留历史；AdaFusion3 不重复登记。
+- **已发布基础算法：** AdaFusion、MTFusion、Pixel average、ControlFusion、DecompositionForFusion、SeAFusion-FMB/MSRS、SHIP-M3FD/FMB/MSRS、CDDFuse-M3FD/FMB/MSRS、MMIF-EMMA、ReCoNet、Text-IF。DFPIR 作为 DDL-12 预处理器单独发布。真实 smoke 证据及适用协议见[算法与数据集收尾验收](ALGORITHM-AND-DATASET-CLOSEOUT.md)。
+- **唯一模型阻塞：** SegMiF 原始入口要求逐样本 `Mask2_*` 显著图；当前清单没有这一输入，也没有可核验的生成协议。未以 SAM 或真值代替，尚不发布为可运行版本。
+- **训练来源：** AdaFusion—DDL-12；MTFusion—M3FD/FMB/RGBT-CC；MMIF-EMMA、ReCoNet—泛化性；Text-IF—EMS；CDDFuse、SeAFusion、SHIP 各 checkpoint 按对应数据集声明。未知来源字段只标记信息缺项，不作为选择/评测限制。
+- **数据与节点：** 三节点 API readiness 均正常。共享目录摘要 `b48db2be1826be8004ed4c4ef3c1115bf179d5b7e9cf7dea353dadbf062ec2b9`；11 个部署数据集、12,846 个测试用途样本。逐节点范围与未发布数据集边界见[最终收尾记录](FINAL-CLOSEOUT.md)。
 
 ### 当前正式模型 ID
 
@@ -22,6 +22,14 @@
 | M3FD 检测评价器 | YOLO | `ae21b6a9223fb33ae2e7172ed8ba5235107c45ce8eb901d6d141e2ed34cdb644` |
 | FMB 分割评价器 | SegFormer | `0c5bb23eca93d4ea65c5d13cec261d673fbab23d1c8f56f1455990bf90f604dc` |
 | MSRS 分割评价器 | SegFormer | `4e10df892a6ba94340b9d2c8ac56d861277dda4df17dd91eedfc45545d09fa12` |
+| ControlFusion | 融合，来源未知 | `aff26f1924251614cd889e9f3546e27e1f65bcd56a5ad6b482f98e4f182693c1` |
+| DecompositionForFusion | 融合，来源未知 | `0e941aa6f57456d2e8a514d85b1e27ee3c54fd053a2dc9a7343613573597d36f` |
+| DFPIR | DDL-12 可选预处理，来源未知 | `ffdeb3919370c5ed267773844bb4bfb028926b99dbc0e38570870bc31a7a7985` |
+| MMIF-EMMA | 融合，泛化性 | `627bbd7731b357ad33e49712287076419553f5db71d6a0b3f20dac7b661e7f10` |
+| Text-IF | 融合，EMS | `a2f6de5fc629d92a6eab78536de4f6019329fd4ac99df52ec038fb0ec6917770` |
+| SHIP-FMB | 融合，FMB | `025cee2bfe8bd0edeaf9f351223da8f26d3ecc5e9c90cf68ff7bfd6236104d68` |
+| SHIP-MSRS | 融合，MSRS | `8ac2146301a8d01e74f4272c7c2e53d374ecdb19965180d9a9b9c70051ccb8da` |
+| SHIP-M3FD | 融合，M3FD | `2af97b7e8428e61691cfaadf69b113d05208464d38e78fd895ebb64bc5d44614` |
 
 ## 2026-12-13 阶段状态历史记录
 
@@ -34,18 +42,18 @@
 
 | 算法目录 | 本地测试入口 | 已发现权重 | 接入状态 / 下一步 |
 |---|---|---|---|
-| `AdaFusion3` | `test.py` | `checkpoint.pth`、`checkpoint_lastest.pth` | 生产已有 AdaFusion 登记，但与本地目录和各 checkpoint 的 SHA-256 对应关系还需逐权重核对；用结构化训练来源冻结本次选择。 |
-| `ControlFusion-main` | `test.py` | `both.pth`、`final.pth`、`one.pth` | 未登记；检查权重/模式对应关系，再用 AI 试跑。 |
-| `DecompositionForFusion-main` | `test.py` | `models.pth` | 未登记；确认配置和测试样本输入后再试跑。 |
-| `DFPIR-main` | `test_3D_DFPIR.py`、`test_5D_DFPIR.py` | 存在 `.pth.tar` checkpoint | 未登记；需要确认模型所需模态/通道及公开测试协议，不能仅按扩展名筛选权重。 |
-| `MMIF-CDDFuse-main` | `test_IVF.py`、`test_MIF.py` | M3FD、FMB、MSRS 各有候选 checkpoint，另有通用 IVF/MIF checkpoint | **隔离 AI 接入验收通过，并已登记在隔离版本目录**（algorithm ID `mmif-cddfuse-m3fd-train-acceptance`，version `c002a5901c6c`）；未进入生产目录。选择 M3FD checkpoint 并声明 M3FD `train` 来源；在独立服务器状态库中评测 M3FD `test/00002`。输出与作者脚本逐像素一致；见下方运行记录。 |
-| `MMIF-EMMA` | `test.py` | `EMMA_FMB...`、`EMMA_M3FD...`、`EMMA_MSRS...` 及组件权重 | **M3FD 权重已完成隔离 DeepSeek/LangGraph 导入、常规 API/worker 运行和作者输出逐像素对照**：`model/EMMA.pth`，训练来源未知，M3FD `val/00048`、`cuda:3`，1024×768 全部 786,432 像素一致。未发布到普通算法目录；FMB/MSRS 权重与非 32 倍数尺寸分支未验收。 |
+| `AdaFusion3` | `test.py` | `checkpoint.pth`、`checkpoint_lastest.pth` | 目录别名复用生产 AdaFusion；训练来源声明为 DDL-12，不创建重复模型。 |
+| `ControlFusion-main` | `test.py` | `both.pth`、`final.pth`、`one.pth` | 预置适配已发布，M3FD test `00002` 生产融合+YOLO smoke 成功；修正非联合条件统一加载 `one.pth`。来源未知可评测。 |
+| `DecompositionForFusion-main` | `test.py` | `models.pth` | 已发布为来源未知版本；AI 接入真实样本 smoke 已通过，未知来源不阻止评测。 |
+| `DFPIR-main` | `test_3D_DFPIR.py`、`test_5D_DFPIR.py` | 5D `.pth.tar` checkpoint | 已发布为 DDL-12 可选可见光预处理器；与 Pixel average 的 llsn 真实运行和 IR 不支持条件预检回归通过。 |
+| `MMIF-CDDFuse-main` | `test_IVF.py`、`test_MIF.py` | M3FD、FMB、MSRS checkpoint | 三种 checkpoint 均在生产发布；M3FD/FMB 正式版与原 AI 包的代码及权重 SHA 相同，重复 AI 登记退役；MSRS 保留通过 smoke 的已发布包。来源分别标记 M3FD/FMB/MSRS。 |
+| `MMIF-EMMA` | `test.py` | `model/EMMA.pth` | 已发布为泛化性模型；FMB test `00043` 生产 worker 18 项 smoke 成功。此前 AI 导入与作者输出对照见[资产验收记录](ASSET-CATALOG-ACCEPTANCE.md)。 |
 | `MTFusion` | `eval.py`、`eval_seg.py` 等 | 多个任务/分析权重和 CLIP 权重 | 生产已有原生 MTFusion 登记。其 SAM 输入和检测/分割上下文按既有专门协议处理，不作为纯融合模型导入。 |
-| `Reconet` | `exp/test_register/test_register.py` | `archive/params.pth`、`m-register.ckpt`、`u-register.ckpt` 等 | AI 接入阶段已有独立 ReCoNet 真实样本验收记录；仍须将本地代码/权重摘要与已验收包对应后，才能纳入版本目录。 |
-| `SeAFusion` | `SeAFusion-main/test.py` | FMB、MSRS 等数据集对应权重 | 未登记；按模型权重的数据来源分别声明并测试。 |
-| `SegMiF` | `test_fusion.py`、`test_segmentation.py` | FMB、MSRS 各有融合与联合权重候选 | 未登记。当前脚本将数据、`Mask2_*` 辅助图、结果目录和 CUDA 设备写死；辅助图生成方式/来源未在 README 中说明，不能假设它就是 SAM 或用真值替代。FMB checkpoint 有约 4.17 MB 与 178.7 MB 两份，需核实各自用途、辅助输入协议和训练来源，再用 AI 适配器分别验收融合与分割能力。 |
-| `SHIP` | `SHIP_FMB/test.py`、`SHIP_M3FD/test.py`、`SHIP_MSRS/test.py` | FMB、M3FD、MSRS 各有 `net_g_latest.pth` | 未登记；按数据集权重分别声明训练来源。 |
-| `Text-IF` | `test_from_dataset.py` | `simple_fusion.pth`、`text_fusion.pth`、`text_fusion_power.pth` | 未登记；测试入口需提供文本条件时，AI 适配器必须明确默认条件及其冻结方式，不得静默为不同方法提供不同文本。 |
+| `Reconet` | `exp/test_register/test_register.py` | `archive/params.pth`、`m-register.ckpt`、`u-register.ckpt` 等 | 已发布泛化性模型，既有 FMB 真实样本验收记录；训练来源标签不限制其他数据集泛化评测。 |
+| `SeAFusion` | `SeAFusion-main/test.py` | FMB、MSRS 等数据集对应权重 | FMB、MSRS 两种权重均已发布并有真实 smoke；重复 AI 导入的 MSRS 版本已退役。 |
+| `SegMiF` | `test_fusion.py`、`test_segmentation.py` | FMB、MSRS 各有融合与联合权重候选 | 暂未发布。测试入口需要逐样本 `Mask2_*` 显著图；当前生产数据集没有对应输入映射，源码也未提供可核验的生成程序/参数协议。不能以 MTFusion SAM 或语义真值替换。 |
+| `SHIP` | `SHIP_FMB/test.py`、`SHIP_M3FD/test.py`、`SHIP_MSRS/test.py` | FMB、M3FD、MSRS 各有 `net_g_latest.pth` | 三种权重分别发布；FMB/MSRS 在 test 实样通过 18 项融合/IQA，官方 CDC `.cuda()` 已通过 `cuda:1` 适配。 |
+| `Text-IF` | `test_from_dataset.py` | `text_fusion_power.pth` 等 | 已发布并声明 EMS 训练；FMB val 实样 18 项 smoke 通过，文本提示与条件映射冻结到运行快照。 |
 
 算法包还可能带有训练数据、测试图像、日志和多份 checkpoint。进入 AI 导入暂存包时只复制受支持的源码、必要配置和用户选择的权重；忽略训练数据与示例结果。若多个 checkpoint 未由用户指定，导入界面应让用户确认训练来源、权重文件和用途，AI 对 `best/latest` 的判断只能作为候选建议，不能替代训练记录。
 
@@ -57,7 +65,11 @@
 | `评测系统/算法/MSRS` | `MFNet/eval.py`、`MFNet/engine/dist_test.py`；`checkpoints/log_MSRS_mit_b4/weights_best/epoch-MRFS.pth` | MSRS 分割 | 生产已有 MSRS SegFormer 评测器；版本化绑定待随本 OpenSpec 部署。 |
 | Stage6 生产模型目录 | 已登记 M3FD YOLO checkpoint | M3FD 六类检测 | 生产已有评测器；当前不把其类别协议泛化到 LLVIP、FMB、MSRS 或新数据集。 |
 
-## 当前批次实测跟踪
+## 2026-12-09 初期隔离导入历史记录
+
+以下隔离试验记录用于保留 AI import 的纠错与作者输出对照证据。其“未进入生产目录”结论是当时状态；截至 2026-12-15，CDDFuse、EMMA 等已经按[当前发布状态](#2026-12-15-生产发布状态)完成普通模型登记。
+
+## 初期批次实测跟踪
 
 `MMIF-CDDFuse-main` 的 DeepSeek + LangGraph 导入运行使用 Stage6 专用隔离目录 `deployment/validation/stage2-ai-import-20261209-mmif-cddfuse`，状态数据库位于服务器本机 `/var/tmp/ivif-evaluation-lailihao103/phase2-ai-import-mmif-cddfuse-20261209-r2`。生产 SQLite、生产模型列表、正式数据清单和常驻服务未修改。
 
@@ -74,7 +86,7 @@
 
 1. 固定一个 checkpoint 的 SHA-256，并允许用户声明训练集和 split；未知来源保持 `unknown`。来源信息用于区分训练/测试同源、同数据集不同划分或跨数据集泛化，不作为评测和比较的硬门槛。
 2. AI 解析入口、模型构造、输入通道、归一化、权重键、输出后处理和随机行为，生成统一 `describe()` / `infer(request)` 适配器。
-3. 在隔离容器或服务器 Bubblewrap 中，对冻结的真实测试样本执行完整的已选指标；MMIF-CDDFuse 的首个 M3FD checkpoint 已通过单样本 smoke 与参考实现逐像素核对，但尚未完成全范围复跑或正式发布。
+3. 在隔离环境对冻结的真实测试样本执行完整的已选指标；AI 导入通过后再登记生产模型。CDDFuse 的正式发布及本轮更多真实运行见[算法与数据集收尾验收](ALGORITHM-AND-DATASET-CLOSEOUT.md)。
 4. 对原生脚本和适配器使用相同的源图、设备、权重与随机种子做输出核对。仅 smoke 指标成功不足以证明复现忠实。
 5. 评测完成后执行版本发布；失败候选不得进入普通评测模型下拉框。
 

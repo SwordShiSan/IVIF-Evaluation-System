@@ -137,6 +137,15 @@ class FleetTokenTests(unittest.TestCase):
                 token = next(node["token"] for node in config.json["nodes"] if node["id"] == node_id)
                 bearer = {"Authorization": "Bearer " + token, "Origin": "http://127.0.0.1:18080"}
                 self.assertEqual(client.get("/api/metrics", headers=bearer).status_code, 200)
+                same_origin_config = client.get("/api/fleet/config", base_url="http://127.0.0.1:18080",
+                                                headers={"Authorization": basic})
+                self.assertEqual(same_origin_config.status_code, 200)
+                same_origin_token = next(node["token"] for node in same_origin_config.json["nodes"]
+                                         if node["id"] == same_origin_config.json["node_id"])
+                same_origin_response = client.get("/api/metrics", base_url="http://127.0.0.1:18080",
+                                                  headers={"Authorization": "Bearer " + same_origin_token})
+                self.assertEqual(same_origin_response.status_code, 200,
+                                 same_origin_response.get_data(as_text=True))
                 invalid_bearer = client.get("/api/metrics", headers={
                     "Authorization": "Bearer expired.invalid", "Origin": "http://127.0.0.1:18080",
                 })

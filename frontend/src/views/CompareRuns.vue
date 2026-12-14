@@ -80,6 +80,7 @@ function trainingSummary(run: ComparedRun) {
       + (role ? `；${role}` : '') + (datasets ? `；训练集：${datasets}` : '')
   }
   return [fact('融合', run.training?.fusion || null),
+    ...(run.training?.preprocessor ? [fact('预处理', run.training.preprocessor)] : []),
     ...(run.training?.downstream ? [fact('下游', run.training.downstream)] : [])].join('；')
 }
 function toggle(run: Run) {

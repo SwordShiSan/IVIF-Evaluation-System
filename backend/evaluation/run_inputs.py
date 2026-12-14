@@ -49,6 +49,10 @@ class Settings:
                    Path(asset_staging).resolve() if asset_staging else None)
 
     def runtime_images(self, kind):
+        if kind == "preprocessor":
+            return {device: os.getenv(f"IVIF_{device.upper()}_IMAGE",
+                                      f"ivif-evaluation-runtime:{device}")
+                    for device in ("cpu", "cuda")}
         prefix, tag = {
             "detection": ("YOLO", "mtfusion"),
             "segmentation": ("SEGFORMER", "segformer"),

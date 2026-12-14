@@ -108,6 +108,17 @@ class ModelRunnerTests(unittest.TestCase):
                     with self.assertRaises(RunnerError):
                         validate_description({"contexts": [{**context, "classes": []}]})
 
+    def test_preprocessor_description_requires_matching_source_and_enhanced_artifact(self):
+        validate_description({"inputs": ["visible"], "artifacts": ["enhanced_visible"]})
+        validate_description({"inputs": ["infrared"], "artifacts": ["enhanced_infrared"]})
+        for description in (
+            {"inputs": ["visible"], "artifacts": ["enhanced_infrared"]},
+            {"inputs": ["visible", "infrared"], "artifacts": ["enhanced_visible"]},
+            {"inputs": ["visible"], "artifacts": ["fused_image"]},
+        ):
+            with self.subTest(description=description), self.assertRaises(RunnerError):
+                validate_description(description)
+
     def test_invalid_context_explains_noncanonical_dataset_id(self):
         context = {"id": "m3fd-detection", "dataset_id": "m3fd-detection/m3fd",
                    "classes": ["People"], "inputs": ["infrared", "visible"],

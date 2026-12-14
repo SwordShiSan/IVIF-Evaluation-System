@@ -27,7 +27,8 @@ COUNTS = frozenset({
     "class_id", "rank",
 })
 FLOATS = frozenset({"score", "mean", "iou", "iou_threshold", "precision", "recall"})
-ASSET_KINDS = ("infrared", "visible", "fused_image", "detections", "segmentation_mask", "label")
+ASSET_KINDS = ("infrared", "visible", "enhanced_visible", "enhanced_infrared",
+               "fused_image", "detections", "segmentation_mask", "label")
 
 
 class ReviewError(ValueError):
@@ -157,6 +158,12 @@ class Review:
             "dataset_version": self.snapshot["dataset_version"],
             "seed": self.snapshot["seed"], "metric_runtime": self.snapshot["metric_runtime"],
             "model_sha256": self.snapshot["model"]["weight_sha256"],
+            "preprocessor": ({"model_id": self.snapshot["preprocessor"]["model_id"],
+                              "name": self.snapshot["preprocessor"]["model"]["name"],
+                              "condition": self.snapshot["preprocessor"]["condition"],
+                              "input": self.snapshot["preprocessor"]["input"],
+                              "artifact": self.snapshot["preprocessor"]["artifact"]}
+                             if self.snapshot.get("preprocessor") else None),
             "training": training_facts(self.snapshot),
             "protocol_version": self.snapshot["protocol_version"],
         }
@@ -318,7 +325,10 @@ class Review:
         palette = class_palette(task)
         items = {}
         targets, predictions = [], []
-        names = ["infrared", "visible", "fused_image"]
+        names = ["infrared", "visible"]
+        if self.snapshot.get("preprocessor"):
+            names.append(self.snapshot["preprocessor"].get("artifact", "enhanced_visible"))
+        names.append("fused_image")
         if target:
             names.append("label")
         if family:

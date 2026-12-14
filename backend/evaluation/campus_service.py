@@ -46,7 +46,11 @@ def create_service():
             if hmac.compare_digest(expected, digest):
                 return None
         if auth and auth.type == "bearer":
-            if verify_node_token(auth.token, NODE_ID, origin):
+            # Browsers omit Origin on same-origin GETs. Bind that request to
+            # the URL's own origin so the primary node can accept its own
+            # short-lived token without weakening the cross-origin checks.
+            token_origin = origin or request.host_url.rstrip("/")
+            if verify_node_token(auth.token, NODE_ID, token_origin):
                 return None
             # A rejected fetch token must not trigger the browser's native
             # Basic Auth dialog. The UI can refresh its short-lived token.

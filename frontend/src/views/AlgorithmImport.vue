@@ -9,6 +9,7 @@ const folder = ref('')
 const weight = ref('')
 const notes = ref('')
 const trainingStatus = ref<'declared' | 'unknown'>('unknown')
+const evaluationProfile = ref<'standard' | 'generalization'>('standard')
 const training = ref([{ dataset_id: '', split: 'train', task: '' }])
 const smoke = ref(['m3fd'])
 const device = ref('cpu')
@@ -50,7 +51,8 @@ async function submit(retry: boolean) {
   const config = {
     name: name.value, weight: weight.value || null, notes: notes.value,
     folder: source.value === 'folder' ? folder.value : null,
-    training: { status: trainingStatus.value, datasets: trainingStatus.value === 'declared'
+    training: { status: trainingStatus.value, evaluation_profile: evaluationProfile.value,
+      datasets: trainingStatus.value === 'declared'
       ? training.value.filter(row => row.dataset_id).map(row =>
         ({ dataset_id: row.dataset_id.trim().toLowerCase(), split: row.split || null, task: row.task || null }))
       : [] },
@@ -83,6 +85,7 @@ async function submit(retry: boolean) {
     <label v-else>算法目录中的相对路径<input v-model.trim="folder" required></label>
     <fieldset><legend>训练来源（可选）</legend>
       <p class="muted">训练集不限制评测范围。填写后用于标记同数据集测试或跨数据集泛化，未知时也能正常评测和对比。</p>
+      <label>评测定位<select v-model="evaluationProfile"><option value="standard">常规评测</option><option value="generalization">泛化性方法</option></select></label>
       <label><input v-model="trainingStatus" type="radio" value="declared"> 我知道训练数据集</label>
       <label><input v-model="trainingStatus" type="radio" value="unknown"> 暂不填写</label>
       <p v-if="trainingStatus === 'unknown'" class="muted">仍可正常评测和比较；结果会标注训练来源未知，便于解释泛化范围。</p>

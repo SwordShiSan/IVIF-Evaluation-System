@@ -18,7 +18,7 @@ LIMIT = 4 * 1024**3
 PREFIX = "ai-generated"
 WEIGHTS = {".pt", ".pth", ".ckpt", ".safetensors", ".onnx", ".bin"}
 TEXT = {".py", ".md", ".json", ".txt", ".yaml", ".yml", ".toml", ".cfg", ".ini"}
-VERSION = "import-17-langgraph"
+VERSION = "import-18-generic-fusion"
 MAX_CANDIDATE_ATTEMPTS = 5
 RANDOM_SOURCE_MARKERS = (
     "torch.randn", "randn_like", "torch.rand(", "torch.rand_like", "multinomial(",
@@ -274,6 +274,7 @@ strict checkpoint 加载出现 missing/unexpected keys 时，禁止关闭 strict
 describe() 返回 {"inputs":["visible","infrared"],"artifacts":["fused_image"]}，
 或 {"contexts":[{"id":"唯一的小写短横线标识（仅字母、数字、连字符）","dataset_id":"数据集","classes": ["类名"],
 "inputs":["visible","infrared"],"artifacts":["fused_image","detections"]}]}。
+只有模型原生输出检测框/分割掩码等任务产物，或源码明确要求不同数据集使用不同推理接口时，才声明 dataset context。纯融合模型的唯一产物是 fused_image 时，必须使用通用顶层输入/产物声明；验证数据集的类别、标签和训练来源不得写成模型兼容范围限制。
 context 的 dataset_id 必须原样使用验证协议中的规范数据集 ID，不可拼接任务名、路径或其他前后缀；id 是单独且唯一的规范小写 ID，只能包含字母、数字和连字符，不得包含下划线、空格或路径分隔符。
 可用产物 fused_image、detections、segmentation_mask。任务类序须与给定协议完全一致。
 infer(request) 的 request 是 Python 字典，键包括 samples、data_root、output_dir、weight_path、device、seed、context、artifacts；所有字段必须用 request["device"]、request["samples"] 等字典键访问，不得当作对象属性。context 和 samples 中的元素也是字典。主检查点必须从 request["weight_path"] 这个挂载文件路径加载；禁止根据原工程相对路径、工作目录或样本 ID 重建权重路径。加载文件后再依据源码证据从 checkpoint 中选取 state_dict 键，并保持严格加载。

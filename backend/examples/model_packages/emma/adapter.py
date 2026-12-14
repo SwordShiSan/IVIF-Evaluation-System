@@ -5,6 +5,8 @@ import cv2
 import torch
 
 _SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "source")
+if not os.path.isdir(_SRC):
+    _SRC = os.path.dirname(os.path.abspath(__file__))
 if _SRC not in sys.path:
     sys.path.insert(0, _SRC)
 
@@ -38,16 +40,18 @@ def _ycbcr2rgb(Y, Cb, Cr):
 
 
 def _read_gray(path):
-    img_bgr = cv2.imread(path).astype('float32')
+    img_bgr = cv2.imread(path)
     if img_bgr is None:
         raise FileNotFoundError(path)
+    img_bgr = img_bgr.astype('float32')
     return np.round(cv2.cvtColor(img_bgr, cv2.COLOR_BGR2GRAY))
 
 
 def _read_rgb(path):
-    img_bgr = cv2.imread(path).astype('float32')
+    img_bgr = cv2.imread(path)
     if img_bgr is None:
         raise FileNotFoundError(path)
+    img_bgr = img_bgr.astype('float32')
     return cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
 
 
@@ -58,17 +62,9 @@ def _resolve(data_root, path):
 
 
 def describe(request=None):
-    return {
-        "contexts": [
-            {
-                "id": "m3fd-fusion",
-                "dataset_id": "m3fd",
-                "classes": ["People", "Car", "Bus", "Lamp", "Motorcycle", "Truck"],
-                "inputs": ["visible", "infrared"],
-                "artifacts": ["fused_image"],
-            }
-        ]
-    }
+    # EMMA's native forward path only consumes the source pair and emits a
+    # fused image. It has no M3FD-specific task head, so it is dataset agnostic.
+    return {"inputs": ["infrared", "visible"], "artifacts": ["fused_image"]}
 
 
 def infer(request):

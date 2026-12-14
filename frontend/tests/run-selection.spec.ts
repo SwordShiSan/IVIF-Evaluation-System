@@ -42,7 +42,7 @@ test('keeps full-range and cross-page subset selection distinct on desktop and m
     if (route.request().headers().authorization === 'Bearer expired-token') {
       staleDeviceRequests += 1
       return route.fulfill({ status: 403, contentType: 'application/json',
-        body: JSON.stringify({ code: 'node_token_invalid', error: 'Node access token expired or invalid' }) })
+        body: JSON.stringify({ error: 'Node access token expired or invalid' }) })
     }
     return route.fulfill({ json: {
       devices: [{ device: 'cpu', name: 'CPU' }, { device: 'cuda:8', name: 'NVIDIA GPU 8' }], gpu_issue: null,

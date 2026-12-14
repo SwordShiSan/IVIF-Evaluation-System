@@ -12,7 +12,8 @@ const registry = ref<Model[]>([])
 const metrics = ref<Metric[]>([])
 const recent = ref<RunPage['runs']>([])
 const form = reactive({ model_id: '', dataset_id: '', scope: '', condition: '', device_mode: 'recommend',
-  node_id: '', cpu_node_id: '', device: '', task_mode: 'auto', downstream_model_id: '', seed: 0 })
+  node_id: '', cpu_node_id: '', device: '', task_mode: 'auto', downstream_model_id: '',
+  preprocessor_model_id: '', seed: 0 })
 const selection = ref<Record<string, string>>({})
 const samplePage = ref<SampleRef[]>([])
 const sampleQuery = ref('')
@@ -40,6 +41,11 @@ const familyGroups = computed(() => [...new Set(eligible.value.map(item => item.
 const supportsTask = computed(() => chosen.value?.protocol.allowed_metrics.some(item => item === 'detection' || item === 'segmentation'))
 const downstream = computed(() => registry.value.filter(item => item.kind && item.capabilities.contexts?.some(context =>
   context.dataset_id === form.dataset_id && context.classes.join('\0') === chosen.value?.protocol.classes.join('\0'))))
+const preprocessorModels = computed(() => registry.value.filter(item => item.kind === 'preprocessor'
+  && item.preprocessor?.dataset_id === form.dataset_id
+  && !!form.condition && item.preprocessor.supported_conditions.includes(form.condition)))
+const hasPreprocessorForDataset = computed(() => registry.value.some(item => item.kind === 'preprocessor'
+  && item.preprocessor?.dataset_id === form.dataset_id))
 const selectedCount = computed(() => Object.keys(selection.value).length)
 const readyNodes = computed(() => fleetNodes.filter(node => node.online && node.catalog_synced && node.devices))
 const activeModelIsGenerated = computed(() => activeModel.value?.package?.split('/')[0]?.toLowerCase() === 'ai-generated')
@@ -79,6 +85,7 @@ const payload = computed(() => ({
   condition: form.condition || undefined,
   device: target.value?.device || '', task_mode: supportsTask.value ? form.task_mode : 'auto',
   downstream_model_id: form.task_mode !== 'native' ? form.downstream_model_id || undefined : undefined,
+  preprocessor_model_id: form.preprocessor_model_id || undefined,
   seed: form.seed, selection_mode: selectionMode.value,
   sample_keys: selectionMode.value === 'selected' ? Object.keys(selection.value) : undefined,
   metrics: metricIds.value ?? undefined,
@@ -109,9 +116,15 @@ watch(() => form.dataset_id, () => {
   form.scope = chosen.value?.default_scope || ''
   form.task_mode = 'auto'
   form.downstream_model_id = ''
+  form.preprocessor_model_id = ''
   metricIds.value = null
 }, { flush: 'sync' })
 watch(() => form.scope, () => { form.condition = '' }, { flush: 'sync' })
+watch(() => form.condition, () => {
+  if (!preprocessorModels.value.some(item => item.model_id === form.preprocessor_model_id)) {
+    form.preprocessor_model_id = ''
+  }
+}, { flush: 'sync' })
 watch(() => [form.dataset_id, form.scope, form.condition], () => {
   selection.value = {}
   sampleOffset.value = 0
@@ -276,6 +289,13 @@ async function submit() {
             <option value="selected">自选图像</option>
           </select></label>
         </div>
+        <label v-if="hasPreprocessorForDataset" class="preprocessor-choice">退化图像预增强（可选）
+          <select v-model="form.preprocessor_model_id" aria-label="退化图像预增强">
+            <option value="">不使用预增强</option>
+            <option v-for="item in preprocessorModels" :key="item.model_id" :value="item.model_id">{{ item.name }}</option>
+          </select>
+          <small v-if="!form.condition" class="muted">先选择一种具体退化条件；未支持的退化类型不会显示该模型。</small>
+        </label>
         <div v-if="eligibleScope" class="inline-tags">
           <span class="tag">{{ eligibleScope.paired_count }} 对红外/可见光</span>
           <span v-if="supportsTask" class="tag">{{ eligibleScope.annotated_count }} 张有任务标签</span>
@@ -377,6 +397,7 @@ async function submit() {
         </ol>
         <dl class="key-values">
           <dt>融合模型</dt><dd>{{ activeModel?.name || '待选择' }}</dd>
+          <dt v-if="form.preprocessor_model_id">预处理器</dt><dd v-if="form.preprocessor_model_id">{{ preprocessorModels.find(item => item.model_id === form.preprocessor_model_id)?.name }} · {{ form.condition }}</dd>
           <dt>测试范围</dt><dd>{{ datasetsName[form.dataset_id] || '待选择' }} {{ form.scope }} {{ form.condition }}</dd>
           <dt>计划样本</dt><dd>{{ preview?.planned_count ?? (selectedCount || eligibleScope?.planned_count || '—') }}</dd>
           <dt>执行节点</dt><dd>{{ preview?.node?.label || (target ? nodeLabel(target.node_id) : '—') }}</dd>
@@ -386,6 +407,7 @@ async function submit() {
           <div class="preview-title"><CheckCircle2 :size="17"/> 预检通过</div>
           <p>{{ taskName(preview.task_protocol) }}<template v-if="preview.task_protocol"> · {{ weightName(preview.task_protocol) }}</template></p>
           <p>{{ preview.metrics.length }} 项指标 · 清单 {{ preview.manifest_sha256.slice(0, 10) }}</p>
+          <p v-if="preview.preprocessor">已冻结预处理器 · {{ preview.preprocessor.condition }}</p>
           <p v-if="preview.task_protocol?.weight_sha256" class="digest">{{ preview.task_protocol.weight_sha256 }}</p>
         </div>
         <div v-if="Object.keys(preview?.skipped_metrics || issues).length" class="notice warning">

@@ -252,6 +252,86 @@ class AiPhaseTests(TestCase):
             _model_outputs(SimpleNamespace(data_root=root), snapshot, staging / "out", staging)
             self.assertEqual(infer.call_args.args[0].parent.name, "ai-generated")
 
+    def test_worker_runs_optional_preprocessor_before_fusion_and_preserves_both_artifacts(self):
+        from types import SimpleNamespace
+        from PIL import Image
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            data_root = root / "data"
+            source_root = data_root / "FMB" / "test"
+            source_root.mkdir(parents=True)
+            visible_path, infrared_path = source_root / "vis.png", source_root / "inf.png"
+            Image.new("RGB", (8, 6), (20, 30, 40)).save(visible_path)
+            Image.new("L", (8, 6), 60).save(infrared_path)
+            sample = {
+                "sample_key": "001", "sample_id": "001", "condition": "llsn",
+                "eligible_metrics": ["fusion", "iqa"],
+                "visible": {"path": "FMB/test/vis.png", "sha256": file_digest(visible_path),
+                            "width": 8, "height": 6},
+                "infrared": {"path": "FMB/test/inf.png", "sha256": file_digest(infrared_path),
+                             "width": 8, "height": 6},
+            }
+            model_dir = root / "models" / "fusion"
+            preprocessor_dir = root / "models" / "dfpir"
+            model_dir.mkdir(parents=True)
+            preprocessor_dir.mkdir(parents=True)
+            (model_dir / "adapter.py").write_text("# fusion", encoding="utf-8")
+            (preprocessor_dir / "adapter.py").write_text("# preprocessor", encoding="utf-8")
+            model = {"entry": "adapter.py", "weight_sha256": None,
+                     "code_sha256": directory_digest(model_dir),
+                     "capabilities": {"inputs": ["visible", "infrared"]}}
+            preprocessor = {"entry": "adapter.py", "weight_sha256": "a" * 64,
+                            "code_sha256": directory_digest(preprocessor_dir)}
+            snapshot = {
+                "model_id": "fusion", "model": model, "image": "fusion-runtime",
+                "device": "cpu", "seed": 12345,
+                "metrics": [{"family": "fusion"}],
+                "plan": [{"provider": "fusion", "artifacts": ["fused_image"]}],
+                "samples": [sample], "context": None,
+                "preprocessor": {"model_id": "dfpir", "model": preprocessor,
+                                 "image": "preprocessor-runtime", "dataset_id": "ddl-12",
+                                 "condition": "llsn", "input": "visible",
+                                 "artifact": "enhanced_visible"},
+            }
+            staging, attempt = root / "staging", root / "attempt"
+            staging.mkdir()
+            attempt.mkdir()
+            calls = []
+
+            def infer(package, entry, image, inputs, weight, output, request):
+                calls.append((package.name, image, request))
+                if request["artifacts"] == ["enhanced_visible"]:
+                    self.assertEqual(request["condition"], "llsn")
+                    target = output / "preprocessed" / "001.png"
+                    target.parent.mkdir(parents=True)
+                    Image.new("RGB", (8, 6), (200, 180, 160)).save(target)
+                    return {"samples": [{"sample_key": "001", "artifacts": {
+                        "enhanced_visible": "preprocessed/001.png"}}]}
+                visible = request["samples"][0]["visible"]
+                self.assertTrue(visible["path"].startswith("preprocessed/"))
+                self.assertEqual(visible["width"], 8)
+                self.assertEqual(request["inputs"], ["visible", "infrared"])
+                target = output / "fused" / "001.png"
+                target.parent.mkdir(parents=True)
+                Image.new("RGB", (8, 6), (120, 120, 120)).save(target)
+                return {"samples": [{"sample_key": "001", "artifacts": {
+                    "fused_image": "fused/001.png"}}]}
+
+            with patch("evaluation.worker.verify_package", side_effect=[(model_dir, None),
+                                                                         (preprocessor_dir, "weights/dfpir.pth")]), \
+                 patch("evaluation.worker.infer_model", side_effect=infer):
+                outcomes, staged, label_errors = _model_outputs(
+                    SimpleNamespace(data_root=data_root), snapshot, attempt, staging)
+
+            self.assertEqual(label_errors, {})
+            self.assertEqual([item[0] for item in calls], ["preprocessor-package", "package"])
+            self.assertEqual(outcomes["001"]["artifacts"].keys(),
+                             {"enhanced_visible", "fused_image"})
+            self.assertEqual((staged / sample["visible"]["path"]).read_bytes(), visible_path.read_bytes())
+            self.assertTrue((attempt / outcomes["001"]["artifacts"]["enhanced_visible"]).is_file())
+            self.assertTrue((attempt / outcomes["001"]["artifacts"]["fused_image"]).is_file())
+
     @patch("evaluation.ai_import.run_import_graph")
     def test_import_delegates_prompt_to_langgraph_and_keeps_schema(self, graph):
         graph.return_value = ({"weight": "checkpoint.pth", "adapter": "pass",
@@ -269,6 +349,8 @@ class AiPhaseTests(TestCase):
         self.assertIn("不得用源图替代辅助输入", prompt)
         self.assertIn("相对路径必须拼接 request[\"data_root\"]", prompt)
         self.assertIn("先用 list_files 核实模型包内的真实相对路径", prompt)
+        self.assertIn("纯融合模型的唯一产物是 fused_image 时，必须使用通用顶层输入/产物声明", prompt)
+        self.assertIn("验证数据集的类别、标签和训练来源不得写成模型兼容范围限制", prompt)
         self.assertIn("加载前用 os.path.isfile 验证路径", prompt)
         self.assertIn("不要统一转成 RGB", prompt)
         self.assertIn("不得重复已失败的行为", prompt)
@@ -443,6 +525,18 @@ class AiPhaseTests(TestCase):
         pixel = {"dataset_id": "m3fd", "scope": "test", "model": {
             "package": "pixel_average", "weight_sha256": None}}
         self.assertEqual(training_facts(pixel)["fusion"]["category"], "untrained")
+
+    def test_generalization_profile_is_descriptive_and_never_changes_evaluation_eligibility(self):
+        declaration = training_declaration({"status": "unknown", "datasets": [],
+                                            "evaluation_profile": "generalization"}, "checkpoint")
+        run = {"dataset_id": "m3fd", "scope": "test", "model": {"training": declaration}}
+        fact = training_facts(run)["fusion"]
+        self.assertEqual(fact["evaluation_profile"], "generalization")
+        self.assertEqual(fact["category"], "declared_generalization")
+        self.assertEqual(fact["category_label"], "泛化性方法（训练来源不作准入限制）")
+        self.assertEqual(comparison_training_signature(run, False)[0][0], "declared_generalization")
+        # Unknown or cross-source provenance is not an input to run planning.
+        self.assertEqual(declaration["status"], "unknown")
 
     def test_comparison_ranks_unknown_and_cross_dataset_training_by_test_protocol(self):
         from evaluation.comparison import compare

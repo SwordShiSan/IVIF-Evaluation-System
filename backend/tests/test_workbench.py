@@ -229,7 +229,12 @@ class WorkbenchTests(unittest.TestCase):
         from contextlib import closing
         with closing(sqlite3.connect(self.archive_database)) as connection:
             with connection:
-                connection.execute("ALTER TABLE runs DROP COLUMN progress")
+                columns = [row[1] for row in connection.execute("PRAGMA table_info(runs)")
+                           if row[1] != "progress"]
+                projection = ", ".join(f'"{name}"' for name in columns)
+                connection.execute(f"CREATE TABLE runs_legacy AS SELECT {projection} FROM runs")
+                connection.execute("DROP TABLE runs")
+                connection.execute("ALTER TABLE runs_legacy RENAME TO runs")
         before = file_digest(self.archive_database)
         result = self.client.get("/api/runs?source=previous&purpose=historical").json
         self.assertEqual([row["id"] for row in result["runs"]], [RUN_B])

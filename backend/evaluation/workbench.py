@@ -57,7 +57,8 @@ def _report_figures(active, keys):
         for family in task_families or [None]:
             detail = active.evidence(key, family)
             images = []
-            for kind, title in (("infrared", "红外"), ("visible", "可见光"), ("fused_image", "融合"),
+            for kind, title in (("infrared", "红外"), ("visible", "可见光"),
+                                ("enhanced_visible", "可见光预增强"), ("fused_image", "融合"),
                                 ("label", "真值掩码"), ("segmentation_mask", "预测掩码")):
                 if kind == "label" and detail["task"] != "segmentation":
                     continue
@@ -374,7 +375,8 @@ def workbench_blueprint(settings, history, store):
             details = task_details or [active.evidence(key)]
             entry = {"sample_key": key, "sample_id": sample["sample_id"],
                      "condition": sample.get("condition"), "tasks": task_families, "assets": []}
-            for kind in ("infrared", "visible", "fused_image", "label", "detections", "segmentation_mask"):
+            for kind in ("infrared", "visible", "enhanced_visible", "enhanced_infrared",
+                         "fused_image", "label", "detections", "segmentation_mask"):
                 if not any(detail["assets"].get(kind, {}).get("status") == "ok" for detail in details):
                     continue
                 raw = active.asset(sample, kind)

@@ -134,7 +134,8 @@ def _average_precision(correct, target_count):
         stops = np.concatenate(([0.0], recall[:, column], [1.0]))
         envelope = np.concatenate(([1.0], precision[:, column], [0.0]))
         envelope = np.maximum.accumulate(envelope[::-1])[::-1]
-        ap.append(np.trapezoid(np.interp(recall_grid, stops, envelope), recall_grid))
+        curve = np.interp(recall_grid, stops, envelope)
+        ap.append(np.sum((curve[1:] + curve[:-1]) * np.diff(recall_grid) * 0.5))
     return np.asarray(ap)
 
 

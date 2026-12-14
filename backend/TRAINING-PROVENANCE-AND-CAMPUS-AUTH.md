@@ -1,8 +1,8 @@
 # 训练来源与校园网认证收尾
 
-核验日期：2026-12-14
+原始核验日期：2026-12-14；最终复验：2026-12-15
 
-> 本文前半部分保留了训练声明补录前和第一次处理登录问题时的检查记录；本轮 checkpoint 训练来源与过期 token 自动刷新结果见文末“本轮修正”。
+> 本文前半部分保留了 2026-12-14 训练声明补录前的历史查询；其中“六个模型包均未知”和“浏览器检查未完成”已由文末 2026-12-15 复验结果覆盖。当前训练声明以算法/数据集收尾记录和生产 API 为准。
 
 ## 训练来源如何解释
 
@@ -20,7 +20,7 @@
 | 无需训练 | 无参数的确定性基线 Pixel average |
 | 训练来源未知 | 没有可核实的结构化来源声明；不根据模型名称或权重文件名猜测 |
 
-2026-12-14 对三台节点的正式模型目录逐一请求 `/api/model-packages`。三个节点都返回相同的六个包，且训练声明字段均为空：
+2026-12-14 的历史查询曾对三台节点请求 `/api/model-packages`，当时六个包的训练声明为空。该表只记录来源补录前状态，已由本文末尾当前 20 模型生产目录结果覆盖：
 
 | 当前生产包 | 训练来源分类 | 依据 |
 |---|---|---|
@@ -52,6 +52,14 @@
 - 部署后从 10358 取得的节点令牌在三台机器均能访问 `/api/devices`（200），三个 CORS 预检均为 204。失效 Bearer 请求返回 403 且没有 `WWW-Authenticate`；未认证 API 为 JSON 401 且无 challenge；只有网页 `/new` 的未认证响应带 Basic challenge（401），输入演示账号密码后该页为 200。
 - 生产模型 API 在三台节点均返回相同分类：AdaFusion、MTFusion、M3FD YOLO、FMB SegFormer、MSRS SegFormer 为 `unknown`；Pixel average 为 `untrained`。来源未知不影响运行和同测试协议比较。
 - Edge 页面自动化无法附着（`Debugger unattached`），所以真实浏览器刷新后的目视检查仍未完成；真实浏览器 UI 是唯一剩余的本轮认证验收项。
+
+## 2026-12-15 同源节点 token 修复与浏览器复验
+
+真实 Chrome 检查首次发现：网页登录和 `/api/fleet/config` 均成功，但同源 GET `/api/devices` 没有携带 `Origin` 请求头，后端却要求 Bearer token 必须匹配该头，因此主节点返回 `403 node_token_invalid`，页面无法加载模型、数据集和 GPU。此前 Playwright 只模拟了带 `Origin` 的 token 刷新路径，未覆盖浏览器的同源 GET 行为。
+
+修复后，当请求具有 `Origin` 时仍按其校验；同源请求没有该头时，使用请求自身的 `host_url` 作为 token 来源，仍校验签名、节点 audience、到期时间和允许来源。发布版本为 NAS `deployment/releases/workbench-token-same-origin-20261215-r1`；仅重启三节点 Web，保留上一发布，未重启 10354 的活跃 CPU worker。
+
+使用 `backend/scripts/start-campus-tunnels.ps1` 建立 18080/18081/18082 三条隧道，并在 headless Chrome 中以演示账号实际打开 `/new`：首页 HTTP 200，三个 `/api/devices` 均 HTTP 200，三节点目录摘要相同；生产页面加载 11 个数据集与 20 个模型包，无 401/403。三节点设备 API 返回可推荐 GPU 数分别为 5、2、6（不可用及忙碌状态仍按遥测显示）。浏览器没有再次出现登录挑战或 `Node access token expired or invalid`。Edge 人工目视与三名新用户易用性观察仍未做。
 
 ## 本轮修正：checkpoint 来源与过期节点令牌
 

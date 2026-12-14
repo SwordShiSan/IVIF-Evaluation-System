@@ -152,14 +152,21 @@ class RunStore:
                 if active:
                     return None
                 eligible = eligible & (func.json_extract(runs.c.snapshot, "$.device") == device)
-            first = select(runs.c.id).where(eligible).order_by(runs.c.created_at, runs.c.id).limit(1).scalar_subquery()
-            row = connection.execute(
-                runs.update().where(runs.c.id == first, eligible)
+            candidate = connection.execute(
+                select(runs.c.id).where(eligible).order_by(runs.c.created_at, runs.c.id).limit(1)
+            ).scalar_one_or_none()
+            if candidate is None:
+                return None
+            claimed = connection.execute(
+                runs.update().where(runs.c.id == candidate, eligible)
                 .values(status="RUNNING", worker_id=worker_id, lease_token=token,
                         lease_expires_at=expires, attempt_started_at=current,
-                        attempt_count=runs.c.attempt_count + 1, updated_at=current).returning(runs)
-            ).mappings().first()
-            return dict(row) if row else None
+                        attempt_count=runs.c.attempt_count + 1, updated_at=current)
+            )
+            if claimed.rowcount != 1:
+                return None
+            row = connection.execute(select(runs).where(runs.c.id == candidate)).mappings().one()
+            return dict(row)
 
     def cancel_queued(self, run_id):
         timestamp = now()

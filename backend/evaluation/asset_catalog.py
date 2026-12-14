@@ -136,14 +136,22 @@ def recover_catalog_jobs(store):
 
 
 def run_catalog_job(settings, store):
+    claimed = None
     with store.engine.begin() as connection:
-        first = select(asset_jobs.c.id).where(asset_jobs.c.status == "QUEUED").order_by(
-            asset_jobs.c.created_at, asset_jobs.c.id).limit(1).scalar_subquery()
-        row = connection.execute(asset_jobs.update().where(
-            asset_jobs.c.id == first, asset_jobs.c.status == "QUEUED"
-        ).values(status="RUNNING", updated_at=now()).returning(asset_jobs)).mappings().first()
-    if not row:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        candidate = connection.execute(select(asset_jobs).where(asset_jobs.c.status == "QUEUED").order_by(
+            asset_jobs.c.created_at, asset_jobs.c.id).limit(1)).mappings().first()
+        if candidate:
+            updated = connection.execute(asset_jobs.update().where(
+                asset_jobs.c.id == candidate["id"], asset_jobs.c.status == "QUEUED",
+            ).values(status="RUNNING", updated_at=now()))
+            if updated.rowcount == 1:
+                claimed = dict(connection.execute(select(asset_jobs).where(
+                    asset_jobs.c.id == candidate["id"],
+                )).mappings().one())
+    if claimed is None:
         return False
+    row = claimed
     try:
         if row["kind"] == "validate_dataset":
             validated = validate_dataset_import(settings, row["payload"])

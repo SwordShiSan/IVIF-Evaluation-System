@@ -65,7 +65,14 @@ class RunTests(unittest.TestCase):
             path = data / "test" / modality
             path.mkdir(parents=True)
             Image.new("RGB", (12, 12), (100, 75, 200)).save(path / "001.png")
-        write_catalog(self.settings.data_root, self.settings.catalog_root, (DatasetSpec("fmb", "FMB", ("test",)),))
+        ddl_root = self.settings.data_root / "DDL-12" / "llsn" / "test"
+        (ddl_root / "Infrared").mkdir(parents=True)
+        (ddl_root / "Visible").mkdir(parents=True)
+        Image.new("L", (12, 12), 80).save(ddl_root / "Infrared" / "001.png")
+        Image.new("RGB", (12, 12), (120, 110, 100)).save(ddl_root / "Visible" / "001.png")
+        write_catalog(self.settings.data_root, self.settings.catalog_root, (
+            DatasetSpec("fmb", "FMB", ("test",)), DatasetSpec("ddl-12", "DDL-12", ("conditions",)),
+        ))
         self.client = create_app(self.settings).test_client()
         self.store = RunStore(self.settings.state_root / "runs.sqlite3")
         for target, value in [
@@ -171,6 +178,36 @@ class RunTests(unittest.TestCase):
         self.assertTrue(status.json["result"]["output_directory"].endswith(".attempt-1"))
         config = self.settings.state_root / status.json["result"]["output_directory"] / "config.json"
         self.assertIsInstance(json.loads(config.read_text(encoding="utf-8"))["samples"][0]["seed"], int)
+
+    def test_preprocessor_registration_and_preview_are_bound_to_supported_degradation_conditions(self):
+        package = self.settings.model_root / "dfpir"
+        package.mkdir()
+        (package / "entry.py").write_text("# preprocessor fixture", encoding="utf-8")
+        weights = package / "dfpir.pth"
+        weights.write_bytes(b"fixture checkpoint")
+        self.describe_model.return_value = {"inputs": ["visible"], "artifacts": ["enhanced_visible"]}
+        registered = self.client.post("/api/model-packages", json={
+            "name": "DFPIR fixture", "package": "dfpir", "entry": "entry.py",
+            "weight": "dfpir/dfpir.pth", "kind": "preprocessor",
+            "preprocessor_dataset_id": "ddl-12", "supported_conditions": ["llsn"],
+        })
+        self.assertEqual(registered.status_code, 201, registered.json)
+
+        common = {"model_id": self.model_id, "dataset_id": "ddl-12", "scope": "test",
+                  "condition": "llsn", "metrics": ["piqe"], "device": "cpu"}
+        with patch("evaluation.api.probe_metrics", return_value={}):
+            supported = self.client.post("/api/runs/preview", json=common | {
+                "preprocessor_model_id": registered.json["model_id"],
+            })
+            unsupported = self.client.post("/api/runs/preview", json=common | {
+                "condition": "IR_Noise", "preprocessor_model_id": registered.json["model_id"],
+            })
+        self.assertEqual(supported.status_code, 200, supported.json)
+        self.assertEqual(supported.json["preprocessor"], {
+            "model_id": registered.json["model_id"], "condition": "llsn",
+        })
+        self.assertEqual(unsupported.status_code, 422)
+        self.assertIn("supported degradation condition", unsupported.json["error"])
 
     def test_node_qualified_run_url_serves_workbench_entry(self):
         response = self.client.get("/runs/10358/main/" + "a" * 32)

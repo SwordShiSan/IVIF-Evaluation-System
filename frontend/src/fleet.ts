@@ -118,8 +118,12 @@ export async function fetchFleetNode(url: string, init: RequestInit = {}) {
   const rejectedToken = node.token
   const response = await nodeFetch(url, node, init)
   if (response.status !== 403 || !rejectedToken || !canReplay(init)) return response
-  const details = await response.clone().json().catch(() => ({})) as { code?: string }
-  if (details.code !== 'node_token_invalid') return response
+  const details = await response.clone().json().catch(() => ({})) as { code?: string; error?: string }
+  // Some older nodes returned the same stable message before the structured
+  // error code was deployed. Refresh only for this exact token failure on a
+  // node request; other 403 responses remain untouched.
+  if (details.code !== 'node_token_invalid'
+      && details.error !== 'Node access token expired or invalid') return response
   try { await refreshFleetConfig() } catch { return response }
   const refreshed = nodeForUrl(url)
   if (!refreshed?.token || refreshed.token === rejectedToken) return response

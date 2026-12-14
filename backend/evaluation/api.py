@@ -148,6 +148,26 @@ def metrics_metadata(metric_ids):
     } for metric_id in metric_ids]
 
 
+def _normalize_fusion_capabilities(kind, capabilities):
+    """Remove incidental dataset/task metadata from fusion-only adapters.
+
+    Import agents sometimes copy the smoke dataset's class protocol into a
+    fusion-only ``describe()`` context. Those labels do not constrain where a
+    fused image can be evaluated. Preserve real multi-task contexts, but expose
+    pure source-pair fusion packages as dataset-agnostic capabilities.
+    """
+    contexts = capabilities.get("contexts") if isinstance(capabilities, dict) else None
+    if kind != "fusion" or not isinstance(contexts, list) or not contexts:
+        return capabilities
+    if all(set(item.get("inputs", [])) == MODEL_INPUTS
+           and set(item.get("artifacts", [])) == {"fused_image"}
+           for item in contexts if isinstance(item, dict)) and all(
+               isinstance(item, dict) for item in contexts
+           ):
+        return {"inputs": ["visible", "infrared"], "artifacts": ["fused_image"]}
+    return capabilities
+
+
 def register_package(settings, data):
     from .training import training_declaration
     package = {
@@ -164,18 +184,19 @@ def register_package(settings, data):
     if "training" in data:
         package["training"] = training_declaration(data["training"], package["weight_sha256"])
     kind = data.get("kind", "fusion")
-    if kind not in ("fusion", *DOWNSTREAM_ARTIFACTS):
-        raise RunInputError("kind must be fusion, detection or segmentation")
-    downstream = kind != "fusion"
+    if kind not in ("fusion", "preprocessor", *DOWNSTREAM_ARTIFACTS):
+        raise RunInputError("kind must be fusion, preprocessor, detection or segmentation")
+    downstream = kind in DOWNSTREAM_ARTIFACTS
     if downstream and weight is None:
         raise RunInputError("A downstream model package requires a checkpoint")
-    runtime = settings.runtime_images(kind) if downstream else {
+    runtime = settings.runtime_images(kind) if downstream or kind == "preprocessor" else {
         "cpu": settings.cpu_image, "cuda": settings.cuda_image,
     }
     probe_image = resolve_runtime_image(runtime["cpu"])
     package["runtime"] = {**runtime, "description_image": probe_image}
     options = {"weight": weight} if downstream else {}
     package["capabilities"] = describe_model(directory, package["entry"], probe_image, "cpu", **options)
+    package["capabilities"] = _normalize_fusion_capabilities(kind, package["capabilities"])
     capabilities = package["capabilities"]
     if downstream:
         contexts = capabilities.get("contexts", [])
@@ -184,6 +205,22 @@ def register_package(settings, data):
                                for context in contexts):
             raise RunInputError(f"A {kind} package must declare fused_image input and its task output")
         package["kind"] = kind
+    elif kind == "preprocessor":
+        inputs = capabilities.get("inputs", [])
+        artifacts = capabilities.get("artifacts", [])
+        if len(inputs) != 1 or inputs[0] not in MODEL_INPUTS or artifacts != ["enhanced_" + inputs[0]]:
+            raise RunInputError("A preprocessor must transform one source modality into its enhanced image artifact")
+        dataset_id = text_field(data.get("preprocessor_dataset_id"), "preprocessor_dataset_id")
+        if re.fullmatch(r"[a-z0-9-]{1,60}", dataset_id) is None:
+            raise RunInputError("preprocessor_dataset_id must be a canonical dataset ID")
+        conditions = data.get("supported_conditions")
+        if (not isinstance(conditions, list) or not conditions
+                or any(not isinstance(item, str) or not item or len(item) > 100 for item in conditions)
+                or len(set(conditions)) != len(conditions)):
+            raise RunInputError("A preprocessor must declare distinct supported_conditions")
+        package["kind"] = "preprocessor"
+        package["preprocessor"] = {"dataset_id": dataset_id, "input": inputs[0],
+                                   "artifact": artifacts[0], "supported_conditions": conditions}
     elif not any("fused_image" in candidate["artifacts"] and "fused_image" not in candidate["inputs"]
                for candidate in capabilities.get("contexts", [capabilities])):
         raise RunInputError("A model package must produce fused_image")
@@ -266,9 +303,33 @@ def preview_run(settings, store, data):
     if not isinstance(purpose, str) or purpose not in {"evaluation", "acceptance"}:
         raise RunInputError("purpose must be evaluation or acceptance")
     package = with_configured_training(model["package"])
-    if package.get("kind") in DOWNSTREAM_ARTIFACTS:
+    if package.get("kind") in DOWNSTREAM_ARTIFACTS or package.get("kind") == "preprocessor":
         raise RunInputError("model_id must identify a fusion package")
     verify_package(settings, package)
+
+    preprocessor = None
+    preprocessor_id = data.get("preprocessor_model_id")
+    if preprocessor_id:
+        preprocessor_id = text_field(preprocessor_id, "preprocessor_model_id")
+        preprocessor_record = store.get(models, preprocessor_id)
+        if preprocessor_record is None or not algorithm_is_published(store, preprocessor_id):
+            raise RunInputError("Unknown or unpublished preprocessor_model_id")
+        preprocessor_package = with_configured_training(preprocessor_record["package"])
+        compatibility = preprocessor_package.get("preprocessor") or {}
+        if preprocessor_package.get("kind") != "preprocessor":
+            raise RunInputError("Selected model is not a registered preprocessor")
+        if manifest["dataset_id"] != compatibility.get("dataset_id"):
+            raise RunInputError("Selected preprocessor does not support this dataset")
+        if not condition or condition not in compatibility.get("supported_conditions", []):
+            raise RunInputError("Selected preprocessor requires one explicitly selected supported degradation condition")
+        verify_package(settings, preprocessor_package)
+        preprocessor = {
+            "model_id": preprocessor_id, "model": preprocessor_package,
+            "image": resolve_runtime_image(preprocessor_package["runtime"][
+                "cpu" if device == "cpu" else "cuda"]),
+            "dataset_id": compatibility["dataset_id"], "condition": condition,
+            "input": compatibility["input"], "artifact": compatibility["artifact"],
+        }
 
     capabilities = package["capabilities"]
     contexts = _compatible_contexts(capabilities, manifest)
@@ -344,7 +405,7 @@ def preview_run(settings, store, data):
         "device": device, "image": image, "seed": seed, "samples": samples,
         "metrics": metrics_metadata(selected), "metric_runtime": library_versions(selected), "plan": plan,
         "iqa_assets": iqa_assets,
-        "context": context,
+        "context": context, "preprocessor": preprocessor,
         "downstream": cascade, "skipped_metrics": skipped,
         "task_protocol": {
             "classes": manifest["protocol"]["classes"], "ignore_ids": manifest["protocol"]["ignore_ids"],
@@ -547,6 +608,9 @@ def create_app(settings=None):
             node=snapshot["execution_node"],
             condition=snapshot["condition"], manifest_sha256=snapshot["manifest_sha256"],
             context=snapshot["context"], task_protocol=snapshot["task_protocol"],
+            preprocessor=({"model_id": snapshot["preprocessor"]["model_id"],
+                           "condition": snapshot["preprocessor"]["condition"]}
+                          if snapshot.get("preprocessor") else None),
             training=training_facts(snapshot),
             skipped_metrics=snapshot["skipped_metrics"],
             auxiliary_manifest_sha256=snapshot["auxiliary_manifest_sha256"],
@@ -571,6 +635,10 @@ def create_app(settings=None):
                 raise RunInputError("Dataset manifest changed after preview")
             check_submission(manifest, snapshot)
             verify_package(settings, snapshot["model"])
+            if snapshot.get("preprocessor"):
+                if not algorithm_is_published(store, snapshot["preprocessor"]["model_id"]):
+                    raise RunInputError("预处理器版本已下架，不能提交新评测")
+                verify_package(settings, snapshot["preprocessor"]["model"])
             if snapshot.get("downstream"):
                 verify_package(settings, snapshot["downstream"]["model"])
             record = store.submit(uuid4().hex, request_key, frozen)

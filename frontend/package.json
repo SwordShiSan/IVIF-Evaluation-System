@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "vue-tsc --noEmit && vite build",
     "test:e2e": "playwright test",
-    "test:selection": "playwright test --config playwright.selection.config.ts"
+    "test:selection": "playwright test --config playwright.selection.config.ts",
+    "test:fleet": "node --experimental-strip-types --test tests/fleet-token-refresh.test.mjs"
   },
   "dependencies": {
     "lucide-vue-next": "0.468.0",

@@ -12,7 +12,7 @@ type Algorithm = {
   version: string
   status: 'PUBLISHED' | 'RETIRED'
   legacy?: boolean
-  training?: { status?: string; role?: string; input_domain?: string; datasets?: { dataset_id: string; split?: string; task?: string }[] }
+  training?: { status?: string; role?: string; input_domain?: string; evaluation_profile?: string; datasets?: { dataset_id: string; split?: string; task?: string }[] }
   capabilities?: { inputs?: string[]; artifacts?: string[] }
   metadata?: Record<string, unknown>
 }
@@ -45,6 +45,7 @@ async function setStatus(row: Algorithm) {
 function trainingText(row: Algorithm) {
   const training = row.training
   if (training?.status === 'untrained') return '无需训练'
+  if (training?.evaluation_profile === 'generalization') return '泛化性方法（训练来源不作准入限制）'
   if (!training?.datasets?.length) return '来源未知（可照常评测和比较）'
   const role = training.role === 'downstream_baseline' ? '下游基准权重 · 融合图像输入'
     : training.role === 'fusion' ? '融合算法 · 红外/可见光源图输入' : ''
@@ -70,7 +71,7 @@ onMounted(load)
 
   <p v-if="error" class="notice error" role="alert">{{ error }}</p>
 
-  <section class="card">
+      <section class="card">
     <div class="section-heading"><div><h2>算法版本</h2><p class="muted">源码和权重按摘要区分；下架不会删除历史评测。</p></div>
       <label class="compact-label">状态
         <select v-model="filter" aria-label="筛选算法状态">

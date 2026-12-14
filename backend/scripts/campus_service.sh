@@ -59,6 +59,8 @@ case "${1:-status}" in
     export IVIF_FLEET_TOKEN_SECRET_FILE="$root/deployment/fleet-token.key"
     export IVIF_FLEET_ALLOWED_ORIGINS="http://127.0.0.1:18080,http://localhost:18080"
     export IVIF_AUTH_HASH_FILE="$root/deployment/auth.sha256"
+    export IVIF_DEEPSEEK_KEY_FILE="${IVIF_DEEPSEEK_KEY_FILE:-$root/deployment/secrets/deepseek_api_key.txt}"
+    export IVIF_ALGORITHM_INBOX="${IVIF_ALGORITHM_INBOX:-$root/assets/algorithms/library}"
     export IVIF_ASSET_ROOT="${IVIF_ASSET_ROOT:-$root/deployment/asset-catalog}"
     export IVIF_ASSET_STAGING_ROOT="${IVIF_ASSET_STAGING_ROOT:-$IVIF_ASSET_ROOT/staging}"
     export IVIF_STATE_ROOT="$runtime/state" IVIF_SQLITE_JOURNAL_MODE=DELETE
@@ -79,9 +81,10 @@ case "${1:-status}" in
     else
       export IVIF_DEPLOYED_SAMPLES="$root/deployment/samples.json"
     fi
-    mkdir -p "$IVIF_ASSET_STAGING_ROOT" "$IVIF_ASSET_ROOT/reports" "$IVIF_IQA_CACHE" \
+    mkdir -p "$IVIF_ALGORITHM_INBOX" "$IVIF_ASSET_STAGING_ROOT" "$IVIF_ASSET_ROOT/reports" "$IVIF_IQA_CACHE" \
       "$XDG_CACHE_HOME" "$TORCH_HOME" "$HF_HOME" "$CLIP_CACHE_DIR" "$CUDA_CACHE_PATH" \
       "$MPLCONFIGDIR" "$YOLO_CONFIG_DIR"
+    chmod 700 "$IVIF_ALGORITHM_INBOX"
     [[ -s "$IVIF_DEPLOYED_SAMPLES" && -s "$IVIF_AUTH_HASH_FILE" && -s "$IVIF_FLEET_TOKEN_SECRET_FILE" ]]
     [[ -x "$venv/waitress-serve" && -x "$venv/supervisord" && -x "$venv/supervisorctl" ]]
     cat > "$config" <<EOF

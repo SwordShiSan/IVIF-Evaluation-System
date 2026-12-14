@@ -12,6 +12,7 @@ import sys
 import time
 from collections import Counter
 from datetime import datetime, timezone
+from hashlib import sha256
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
@@ -91,22 +92,86 @@ def _model_outputs(settings, snapshot, attempt, staging):
 
     if not verified:
         return outcomes, data, label_errors
+
+    fusion_samples = verified
+    preprocessor = snapshot.get("preprocessor")
+    if preprocessor:
+        pre_model = preprocessor["model"]
+        try:
+            pre_directory, pre_weight = verify_package(settings, pre_model)
+            pre_copy = staging / "preprocessor-package"
+            shutil.copytree(pre_directory, pre_copy, symlinks=True)
+            if directory_digest(pre_copy) != pre_model["code_sha256"]:
+                raise RunInputError("Preprocessor package changed during staging")
+            transformed = infer_model(
+                pre_copy, pre_model["entry"], preprocessor["image"], data, pre_weight, attempt,
+                {"device": snapshot["device"], "seed": snapshot["seed"],
+                 "samples": [{key: value for key, value in sample.items() if key != "label"}
+                             for sample in verified],
+                 "artifacts": [preprocessor["artifact"]], "inputs": [preprocessor["input"]],
+                 "condition": preprocessor["condition"],
+                 "weight_sha256": pre_model["weight_sha256"]},
+            )
+        except (OSError, RunnerError, RunInputError) as error:
+            outcomes.update({sample["sample_key"]: {"error": f"预处理失败：{error}"} for sample in verified})
+            return outcomes, data, label_errors
+
+        fusion_samples = []
+        for result in transformed["samples"]:
+            key = result["sample_key"]
+            original = next(sample for sample in verified if sample["sample_key"] == key)
+            prior = {"sample_key": key, "artifacts": dict(result.get("artifacts", {}))}
+            if result.get("metadata"):
+                prior["metadata"] = {"preprocessor": result["metadata"]}
+            if result.get("error"):
+                prior["error"] = f"预处理失败：{result['error']}"
+                outcomes[key] = prior
+                continue
+            enhanced_relative = prior["artifacts"].get(preprocessor["artifact"])
+            if not enhanced_relative:
+                prior["error"] = "预处理器未生成声明的增强图像"
+                outcomes[key] = prior
+                continue
+            enhanced = checked_path(attempt, enhanced_relative)
+            filename = sha256(key.encode("utf-8")).hexdigest() + ".png"
+            target = data / "preprocessed" / filename
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(enhanced, target)
+            replacement = dict(original)
+            replacement[preprocessor["input"]] = {
+                **original[preprocessor["input"]],
+                "path": f"preprocessed/{filename}", "sha256": file_digest(target),
+            }
+            fusion_samples.append(replacement)
+            outcomes[key] = prior
+
     model = snapshot["model"]
     for step in snapshot["plan"]:
         if step["provider"] != snapshot["model_id"]:
             continue
+        if not fusion_samples:
+            break
         try:
             prediction = infer_model(package_copy, model["entry"], snapshot["image"], data, weight, attempt, {
                 "device": snapshot["device"], "seed": snapshot["seed"],
                 "samples": [{key: value for key, value in sample.items() if key != "label"}
-                            for sample in verified],
+                            for sample in fusion_samples],
                 "artifacts": step["artifacts"], "weight_sha256": model["weight_sha256"],
                 "inputs": declared, **({"context": context} if context else {}),
             })
         except RunnerError as error:
-            outcomes.update({sample["sample_key"]: {"error": str(error)} for sample in verified})
+            for sample in fusion_samples:
+                key = sample["sample_key"]
+                outcomes.setdefault(key, {"sample_key": key, "artifacts": {}})["error"] = str(error)
             break
-        outcomes.update({item["sample_key"]: item for item in prediction["samples"]})
+        for item in prediction["samples"]:
+            key = item["sample_key"]
+            prior = outcomes.setdefault(key, {"sample_key": key, "artifacts": {}})
+            prior.setdefault("artifacts", {}).update(item.get("artifacts", {}))
+            if item.get("metadata"):
+                prior.setdefault("metadata", {}).update(item["metadata"])
+            if item.get("error"):
+                prior["error"] = item["error"]
     return outcomes, data, label_errors
 
 

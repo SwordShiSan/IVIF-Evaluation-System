@@ -41,7 +41,8 @@ export interface Model {
   model_id: string
   name: string
   package?: string
-  kind?: 'detection' | 'segmentation'
+  kind?: 'detection' | 'segmentation' | 'preprocessor'
+  preprocessor?: { dataset_id: string; input: string; artifact: string; supported_conditions: string[] }
   code_sha256: string
   weight_sha256: string | null
   capabilities: {
@@ -71,6 +72,7 @@ export interface Preview {
   task_protocol: Protocol | null
   skipped_metrics: Record<string, string>
   metrics: Metric[]
+  preprocessor?: { model_id: string; condition: string } | null
 }
 
 export interface Run {
@@ -173,6 +175,7 @@ export interface Summary extends Run {
   dataset_version: string
   metric_runtime: Record<string, string>
   model_sha256: string | null
+  preprocessor?: { model_id: string; name: string; condition: string; input: string; artifact: string } | null
   training?: TrainingFacts
   seed: number
   protocol_version: number
@@ -184,12 +187,14 @@ export interface TrainingFact {
   category_label: string
   role?: string
   input_domain?: string
+  evaluation_profile?: 'standard' | 'generalization'
   datasets: { dataset_id: string; split?: string | null; task?: string | null }[]
 }
 
 export interface TrainingFacts {
   fusion: TrainingFact
   downstream: TrainingFact | null
+  preprocessor?: TrainingFact | null
 }
 
 export interface Box {

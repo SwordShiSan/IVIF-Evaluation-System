@@ -526,6 +526,8 @@ async function cancelQueued() {
           <dt>执行节点</dt><dd>{{ summary.execution_node?.label || nodeLabel(reference.node_id) }} · {{ gpuProvenance(summary.device, summary.execution_node?.gpu_uuid) }}</dd>
           <dt>融合权重</dt><dd>{{ summary.model_sha256 || '无独立权重' }}</dd>
           <dt>融合模型训练来源</dt><dd>{{ trainingDescription(summary.training?.fusion) }}</dd>
+          <dt v-if="summary.preprocessor">预处理器</dt><dd v-if="summary.preprocessor">{{ summary.preprocessor.name }} · {{ summary.preprocessor.condition }}</dd>
+          <dt v-if="summary.training?.preprocessor">预处理器训练来源</dt><dd v-if="summary.training?.preprocessor">{{ trainingDescription(summary.training.preprocessor) }}</dd>
           <dt v-if="summary.training?.downstream">下游基准训练来源</dt><dd v-if="summary.training?.downstream">{{ trainingDescription(summary.training.downstream) }}</dd>
           <dt v-if="summary.task_protocol">任务权重</dt><dd v-if="summary.task_protocol">{{ summary.task_protocol.weight_sha256 || '无独立权重' }}</dd>
           <dt v-if="summary.task_protocol?.config_sha256">下游配置</dt><dd v-if="summary.task_protocol?.config_sha256">{{ summary.task_protocol.config_sha256 }}</dd>

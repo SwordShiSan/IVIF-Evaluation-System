@@ -5,7 +5,11 @@ import { downloadResource, errorText, metricName, number, runApi, send, statusNa
 import type { Box, Evidence, Run } from '../lib'
 
 const props = defineProps<{ run: Pick<Run, 'id' | 'source' | 'node_id'>; evidence: Evidence }>()
-const panels = [{ kind: 'infrared', title: '红外' }, { kind: 'visible', title: '可见光' }, { kind: 'fused_image', title: '融合图' }]
+const panels = computed(() => [
+  { kind: 'infrared', title: '红外' }, { kind: 'visible', title: '可见光' },
+  ...(props.evidence.assets.enhanced_visible ? [{ kind: 'enhanced_visible', title: '可见光预增强' }] : []),
+  { kind: 'fused_image', title: '融合图' },
+])
 const zoom = ref(1)
 const x = ref(0)
 const y = ref(0)
@@ -49,7 +53,8 @@ watch(() => [props.run.node_id, props.run.id, props.evidence.sample_key], async 
   imageUrls.value = {}
   broken.value = {}
   reset()
-  const kinds = ['infrared', 'visible', 'fused_image', 'segmentation_mask', 'label']
+  const kinds = ['infrared', 'visible', 'enhanced_visible', 'enhanced_infrared',
+    'fused_image', 'segmentation_mask', 'label']
     .filter(kind => props.evidence.assets[kind]?.status === 'ok')
   await Promise.all(kinds.map(async kind => {
     try {
@@ -154,6 +159,12 @@ function rect(box: Box) {
     <button class="button outline" @click="download('overlay', {}, run.id + '-overlay.png')"><Download :size="15"/> 原尺寸叠框图</button>
     <span v-if="!has('label')" class="muted small">真值框 · {{ evidence.assets.label?.error || '不可用' }}</span>
     <span v-if="!has('detections')" class="muted small">预测框 · {{ evidence.assets.detections?.error || '不可用' }}</span>
+  </div>
+  <div v-if="has('enhanced_visible') || has('enhanced_infrared')" class="toolbar overlay-toolbar">
+    <button v-if="has('enhanced_visible')" class="button outline"
+      @click="download('enhanced_visible', { download: 1 }, run.id + '-enhanced-visible.png')"><Download :size="15"/> 下载预增强图</button>
+    <button v-if="has('enhanced_infrared')" class="button outline"
+      @click="download('enhanced_infrared', { download: 1 }, run.id + '-enhanced-infrared.png')"><Download :size="15"/> 下载预增强图</button>
   </div>
   <template v-if="evidence.task === 'segmentation'">
     <div class="toolbar overlay-toolbar">
