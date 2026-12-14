@@ -37,7 +37,7 @@
 
 原服务在失效或错误的 Bearer token 路径上会退回带 `WWW-Authenticate: Basic` 的 `401`。浏览器可能将普通跨节点 `fetch` 错误显示为原生登录框；用户再输入正确 Basic 凭据后，下一次仍携带旧 Bearer token，因而会重复挑战。现在代码对失效 Bearer token 返回 `403` JSON，不带 Basic challenge；未认证 API 返回 JSON `401` 但不发起浏览器登录框，Basic challenge 只保留给网页和静态资源的首次访问。
 
-本机检查时 SSH 隧道曾停止，导致本地评测页的数据目录请求超时。重新启动隧道并在同一连接中复核后，三节点健康、浏览器令牌请求和主页面均成功。完整修复部署后需在本机执行 `backend/scripts/start-campus-tunnels.ps1 Start`，确认 `Status` 三端口均 Running，再在 Edge 刷新并确认模型/数据列表可载入；若某节点离线，页面应显示连接错误，不应弹出再次登录框。
+本机检查时 SSH 隧道曾停止，导致本地评测页的数据目录请求超时。通过三条 SSH 管理连接复核后，三节点健康、浏览器令牌请求和主页面均成功。浏览器 UI 自动控制在本次复验中返回 `Debugger unattached`，因此没有把 API 检查冒充成 Edge 目视通过。用户本机如需重建隧道，执行 `backend/scripts/start-campus-tunnels.ps1 Start` 并用 `Status` 确认三个端口 Running。
 
 ## 实现和验收记录
 
@@ -46,4 +46,7 @@
 - AI 指标分析 prompt 更新为允许来源未知或不同数据集的测试协议兼容对比，要求如实解释来源和潜在重叠。
 - 针对未知来源/跨数据集/同划分重叠/Pixel average，以及失效令牌不触发浏览器 challenge 添加回归测试。
 - 本地后端完整回归：190 项通过；前端 TypeScript 检查和 `npm run build` 通过。
-- 生产服务实际代码的发布和 Edge 页面交互复核应记录在本文件后续补充项中；不能把 API 检查当作部署完成后的完整 UI 验收。
+- 代码 `2bcb50b` 已部署到 NAS 发布目录 `deployment/releases/workbench-training-auth-2bcb50b-2026-12-14-r1`，`deployment/current` 已切换到该版本，`current-data` 保持原数据发布。10358、10343、10354 的 Web/worker 重启后均为 RUNNING，认证健康接口和页面均返回 200。
+- 部署后从 10358 取得的节点令牌在三台机器均能访问 `/api/devices`（200），三个 CORS 预检均为 204。失效 Bearer 请求返回 403 且没有 `WWW-Authenticate`；未认证 API 为 JSON 401 且无 challenge；只有网页 `/new` 的未认证响应带 Basic challenge（401），输入演示账号密码后该页为 200。
+- 生产模型 API 在三台节点均返回相同分类：AdaFusion、MTFusion、M3FD YOLO、FMB SegFormer、MSRS SegFormer 为 `unknown`；Pixel average 为 `untrained`。来源未知不影响运行和同测试协议比较。
+- Edge 页面自动化无法附着（`Debugger unattached`），所以真实浏览器刷新后的目视检查仍未完成；真实浏览器 UI 是唯一剩余的本轮认证验收项。

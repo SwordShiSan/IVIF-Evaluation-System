@@ -79,3 +79,9 @@
 - 数据集能够选择和预检不等于每个模型都已对全部样本完成整集推理。FLC-Rural 生产全量指标运行未完成；其他整集状态应以已有报告逐项为准。
 - 本次验证的是服务器 API、队列入口之前的预检和 GPU 遥测。用户报告 Edge 对正确登录反复弹窗；本机 SSH 隧道检查时已停止，导致页面目录请求无法加载。修复与后续浏览器复验见[认证与训练来源收尾记录](TRAINING-PROVENANCE-AND-CAMPUS-AUTH.md)。
 - AI 对话式评测、MTFusion AI 生成适配、跨节点拆分任务、人群计数均未实现，属于用户明确暂缓的范围。
+
+## 2026-12-14 训练来源与登录弹窗收尾
+
+修复提交 `2bcb50b` 已推送 GitHub `main` 并部署到 NAS `deployment/releases/workbench-training-auth-2bcb50b-2026-12-14-r1`。`deployment/current` 已切换，旧 r19 和数据发布链接保留；三节点 Web/worker 重启后均为 `RUNNING`，Bearer 与 CORS 预检、Basic 登录、健康接口和页面响应均通过。失效跨节点 token 不再返回会触发浏览器弹窗的 Basic challenge。
+
+生产六个模型包中五个带权重包（AdaFusion、MTFusion、M3FD YOLO、FMB SegFormer、MSRS SegFormer）来源字段为空，系统统一显示为“训练来源未知”；Pixel average 显示为“无需训练”。未知或不同训练集都能运行和参与同测试协议比较，比较页及 CSV 会显示训练/测试关系。详见[训练来源与校园网认证收尾记录](TRAINING-PROVENANCE-AND-CAMPUS-AUTH.md)。
