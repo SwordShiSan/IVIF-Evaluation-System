@@ -1,4 +1,4 @@
-import { fleetNodeForUrl, fleetNodes, fleetPrimaryNode, nodeUrl, pollFleet } from './fleet'
+import { fetchFleetNode, fleetNodes, fleetPrimaryNode, nodeUrl, pollFleet } from './fleet'
 
 export type Status = 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'PARTIAL' | 'FAILED' | 'CANCELLED'
 export type Family = 'fusion' | 'iqa' | 'detection' | 'segmentation'
@@ -173,8 +173,23 @@ export interface Summary extends Run {
   dataset_version: string
   metric_runtime: Record<string, string>
   model_sha256: string | null
+  training?: TrainingFacts
   seed: number
   protocol_version: number
+}
+
+export interface TrainingFact {
+  status: string
+  category: string
+  category_label: string
+  role?: string
+  input_domain?: string
+  datasets: { dataset_id: string; split?: string | null; task?: string | null }[]
+}
+
+export interface TrainingFacts {
+  fusion: TrainingFact
+  downstream: TrainingFact | null
 }
 
 export interface Box {
@@ -253,10 +268,7 @@ export interface ComparedRun {
   scope: string
   condition: string | null
   task_protocol: Protocol | null
-  training?: {
-    fusion: { status: string; category: string; category_label: string; datasets: { dataset_id: string; split?: string | null }[] }
-    downstream: { status: string; category: string; category_label: string; datasets: { dataset_id: string; split?: string | null }[] } | null
-  }
+  training?: TrainingFacts
   row: MetricRow | null
   rank: number | null
   group: string | null
@@ -272,10 +284,7 @@ export class ApiError extends Error {
 
 export async function send(url: string, options?: RequestInit) {
   const target = new URL(url, window.location.origin)
-  const node = fleetNodeForUrl(target.toString())
-  const headers = new Headers(options?.headers)
-  if (node?.token) headers.set('Authorization', `Bearer ${node.token}`)
-  const response = await fetch(target.toString(), { ...options, headers, credentials: 'same-origin' })
+  const response = await fetchFleetNode(target.toString(), options)
   if (!response.ok) {
     const details = await response.json().catch(() => ({}))
     throw new ApiError(details.error || `请求失败（${response.status}）`, details)

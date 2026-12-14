@@ -482,6 +482,55 @@ class AiPhaseTests(TestCase):
                                           "weight_sha256": None, "code_sha256": "ghi"})
         self.assertEqual(pixel["training"]["status"], "untrained")
 
+    def test_operator_training_declarations_bind_checkpoint_sha_and_downstream_image_domain(self):
+        declarations = {
+            "abc": {"status": "declared", "role": "fusion", "input_domain": "source_pair",
+                    "datasets": [{"dataset_id": "ddl-12", "task": "image_fusion"}]},
+            "def": {"status": "declared", "role": "downstream_baseline", "input_domain": "fused_image",
+                    "datasets": [{"dataset_id": "m3fd", "task": "object_detection_on_fused_images"}]},
+        }
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "declarations.json"
+            path.write_text(json.dumps(declarations), encoding="utf-8")
+            with patch.dict("os.environ", {"IVIF_TRAINING_DECLARATIONS": str(path)}):
+                fusion = with_configured_training({"package": "adafusion", "weight_sha256": "abc",
+                                                   "code_sha256": "source"})["training"]
+                detector = with_configured_training({"package": "m3fd-yolo", "weight_sha256": "def",
+                                                     "code_sha256": "source"})["training"]
+        self.assertEqual(fusion["datasets"][0]["dataset_id"], "ddl-12")
+        self.assertEqual(fusion["role"], "fusion")
+        self.assertEqual(fusion["input_domain"], "source_pair")
+        self.assertEqual(detector["role"], "downstream_baseline")
+        self.assertEqual(detector["input_domain"], "fused_image")
+        self.assertEqual(detector["datasets"][0]["task"], "object_detection_on_fused_images")
+
+    def test_downstream_training_declaration_requires_fused_image_domain(self):
+        with self.assertRaisesRegex(RunInputError, "fused_image"):
+            training_declaration({"status": "declared", "role": "downstream_baseline",
+                                  "input_domain": "source_pair", "datasets": [{"dataset_id": "m3fd"}]}, "abc")
+
+    def test_bundled_production_training_declarations_match_weight_hashes(self):
+        hashes = {
+            "adafusion": ("0d31fa0f1f3b7fa3a4c62a8f7bdc2235dd0758467c3ef25ba2bb4fcf6f50e994", ["ddl-12"]),
+            "mtfusion": ("0fd3db65ac8cd5c9ba1669a7e58c33996f900b036d2390293ad07971cc54abb7",
+                         ["fmb", "m3fd", "rgbt-cc"]),
+            "m3fd-yolo": ("85445603df409e04cd3aa4c99efd810de150a732c052e9d700cf759675b70d23", ["m3fd"]),
+            "fmb-segformer": ("d83480499775322661ceb9615eb7e4c50c419fd935eb8e5e90647fd28d3e65c0", ["fmb"]),
+            "msrs-segformer": ("3f02353df08eb031e63d47a0b919e4354f100a1684549c05d0cf132d8d44f10e", ["msrs"]),
+        }
+        with patch.dict("os.environ", {}, clear=True):
+            declared = {name: with_configured_training({"package": name, "weight_sha256": digest,
+                                                        "code_sha256": "source"})["training"]
+                        for name, (digest, _) in hashes.items()}
+        for name, (_, datasets) in hashes.items():
+            self.assertEqual([row["dataset_id"] for row in declared[name]["datasets"]], datasets)
+            self.assertEqual(declared[name]["status"], "declared")
+        self.assertEqual(declared["adafusion"]["role"], "fusion")
+        self.assertEqual(declared["mtfusion"]["role"], "fusion")
+        for name in ("m3fd-yolo", "fmb-segformer", "msrs-segformer"):
+            self.assertEqual(declared[name]["role"], "downstream_baseline")
+            self.assertEqual(declared[name]["input_domain"], "fused_image")
+
     def test_link_and_traversal_are_rejected_in_archives(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)

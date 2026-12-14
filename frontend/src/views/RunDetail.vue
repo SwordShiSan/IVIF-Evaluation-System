@@ -6,8 +6,9 @@ import { Activity, ArrowLeft, ChevronRight, Download, FileJson, FileText, Images
 import ImageEvidence from '../components/ImageEvidence.vue'
 import MetricViolinPlot from '../components/MetricViolinPlot.vue'
 import { api, datasetsName, date, downloadResource, errorText, familyName, metricName, number, post, runApi, send, statusName, taskName, weightName } from '../lib'
-import type { Evidence, Family, MetricRow, PrecisionRecallCurve, Run, SampleScore, ScoreDistribution, Summary, TaskSamples } from '../lib'
-import { fleetPrimaryNode, nodeLabel, nodeUrl } from '../fleet'
+import type { Evidence, Family, MetricRow, PrecisionRecallCurve, Run, SampleScore, ScoreDistribution, Summary,
+  TaskSamples, TrainingFact } from '../lib'
+import { fleetPrimaryNode, nodeLabel, nodeUrl, pollFleet } from '../fleet'
 
 const route = useRoute()
 const reference = computed(() => ({ node_id: String(route.params.node || fleetPrimaryNode.id),
@@ -74,6 +75,17 @@ const reportCount = computed(() => Object.keys(reportKeys.value).length)
 const packageButtonText = computed(() => packageBusy.value ? '正在打包…'
   : reportCount.value ? `完整结果 ZIP · ${reportCount.value} 张证据` : '完整结果 ZIP')
 const gpuProvenance = (device: string, uuid?: string | null) => device === 'cpu' ? 'CPU' : uuid || 'GPU UUID 未记录'
+function trainingDescription(value?: TrainingFact | null) {
+  if (!value) return '—'
+  const role = value.role === 'downstream_baseline' ? '下游基准权重 · 融合图像输入'
+    : value.role === 'fusion' ? '融合算法 · 红外/可见光源图输入' : ''
+  const taskNames: Record<string, string> = { image_fusion: '图像融合',
+    object_detection_on_fused_images: '融合图像目标检测',
+    semantic_segmentation_on_fused_images: '融合图像语义分割' }
+  const datasets = value.datasets.map(item => `${item.dataset_id}${item.split ? `/${item.split}` : ''}`
+    + (item.task ? `（${taskNames[item.task] || item.task}）` : '')).join('、')
+  return [value.category_label, role, datasets ? `训练数据：${datasets}` : ''].filter(Boolean).join('；')
+}
 const completedCount = computed(() => {
   const counts = info.value?.result?.metric_status_counts || {}
   return (counts.ok || 0) + (counts.positive_infinity || 0) + (counts.negative_infinity || 0)
@@ -115,6 +127,8 @@ watch([reference, loadRevision], async ([run], __, cleanup) => {
   condition.value = ''
   reportError.value = ''
   error.value = ''
+  await pollFleet()
+  if (controller.signal.aborted) return
   async function update() {
     try {
       const status = await api<Run>(runApi(run), { signal: controller.signal })
@@ -511,6 +525,8 @@ async function cancelQueued() {
           <dt>清单 SHA-256</dt><dd>{{ summary.manifest_sha256 }}</dd>
           <dt>执行节点</dt><dd>{{ summary.execution_node?.label || nodeLabel(reference.node_id) }} · {{ gpuProvenance(summary.device, summary.execution_node?.gpu_uuid) }}</dd>
           <dt>融合权重</dt><dd>{{ summary.model_sha256 || '无独立权重' }}</dd>
+          <dt>融合模型训练来源</dt><dd>{{ trainingDescription(summary.training?.fusion) }}</dd>
+          <dt v-if="summary.training?.downstream">下游基准训练来源</dt><dd v-if="summary.training?.downstream">{{ trainingDescription(summary.training.downstream) }}</dd>
           <dt v-if="summary.task_protocol">任务权重</dt><dd v-if="summary.task_protocol">{{ summary.task_protocol.weight_sha256 || '无独立权重' }}</dd>
           <dt v-if="summary.task_protocol?.config_sha256">下游配置</dt><dd v-if="summary.task_protocol?.config_sha256">{{ summary.task_protocol.config_sha256 }}</dd>
           <dt>随机种子</dt><dd>{{ summary.seed }}</dd><dt>协议版本</dt><dd>{{ summary.protocol_version }}</dd>

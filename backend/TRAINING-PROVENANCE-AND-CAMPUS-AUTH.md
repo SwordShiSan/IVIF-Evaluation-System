@@ -2,6 +2,8 @@
 
 核验日期：2026-12-14
 
+> 本文前半部分保留了训练声明补录前和第一次处理登录问题时的检查记录；本轮 checkpoint 训练来源与过期 token 自动刷新结果见文末“本轮修正”。
+
 ## 训练来源如何解释
 
 训练集来源是算法的描述信息，不是评测准入条件。系统只按测试数据版本、范围、样本集合、指标实现和任务评分协议决定运行是否能分组比较；来源未知或来自不同训练集，不会阻止评测或同一测试协议下的比较。
@@ -50,3 +52,13 @@
 - 部署后从 10358 取得的节点令牌在三台机器均能访问 `/api/devices`（200），三个 CORS 预检均为 204。失效 Bearer 请求返回 403 且没有 `WWW-Authenticate`；未认证 API 为 JSON 401 且无 challenge；只有网页 `/new` 的未认证响应带 Basic challenge（401），输入演示账号密码后该页为 200。
 - 生产模型 API 在三台节点均返回相同分类：AdaFusion、MTFusion、M3FD YOLO、FMB SegFormer、MSRS SegFormer 为 `unknown`；Pixel average 为 `untrained`。来源未知不影响运行和同测试协议比较。
 - Edge 页面自动化无法附着（`Debugger unattached`），所以真实浏览器刷新后的目视检查仍未完成；真实浏览器 UI 是唯一剩余的本轮认证验收项。
+
+## 本轮修正：checkpoint 来源与过期节点令牌
+
+用户明确 AdaFusion 训练于 DDL-12，MTFusion 联合训练于 M3FD、FMB、RGBT-CC；M3FD YOLO、FMB SegFormer、MSRS SegFormer 是分别在相应数据集融合图像上训练的默认下游基准。用户没有提供训练划分，因此当前 SHA-256 声明不填写 `split`，系统按“同一数据集，划分待确认”显示，不推断 train/val。下游基准角色和 `fused_image` 输入域随声明保存。实现见 `backend/deployment/training-declarations.json` 与[全阶段完成情况](PROJECT-STAGE-REVIEW.md)。
+
+生产登记包的训练映射使用固定 checkpoint SHA-256；旧运行快照仍保存运行时实际使用的历史声明，不追溯改写。新的模型 API、预检、运行快照、比较、运行详情和离线 HTML 会包含最新声明。分数及融合/任务预测不需重新计算。
+
+节点认证返回 `403` 时，现在附带稳定的 `node_token_invalid` code。浏览器端只对这个 code 刷新工作台节点配置，并在请求体可重放时使用新 token 重试一次；其他 403、错误来源和不可重放请求不会刷新重试。失效 Bearer 仍不带 `WWW-Authenticate`，因此不会触发 Basic 登录弹窗。Playwright 回归已模拟旧 token → 刷新配置 → 新 token 请求成功；生产发布和三节点现场 API 核验结果由本节后续补记。
+
+运行详情启动时还会等待初次节点目录读取，避免页面首屏在节点映射尚未加载时误报“未知评测节点”。设备状态面板对初始化期间缺少 telemetry 的节点安全显示等待状态。

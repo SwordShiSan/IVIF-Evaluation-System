@@ -69,9 +69,15 @@ function included(run: Run) { return selected.value.some(item => key(item) === k
 function trainingSummary(run: ComparedRun) {
   const fact = (label: string, value: NonNullable<ComparedRun['training']>['fusion'] | null) => {
     if (!value) return `${label}：—`
-    const datasets = (value.datasets || []).map(item => `${item.dataset_id}${item.split ? `/${item.split}` : ''}`).join('、')
+    const role = value.role === 'downstream_baseline' ? '下游基准，融合图像输入'
+      : value.role === 'fusion' ? '融合算法，红外/可见光输入' : ''
+    const taskNames: Record<string, string> = { image_fusion: '图像融合',
+      object_detection_on_fused_images: '融合图像目标检测',
+      semantic_segmentation_on_fused_images: '融合图像语义分割' }
+    const datasets = (value.datasets || []).map(item => `${item.dataset_id}${item.split ? `/${item.split}` : ''}`
+      + (item.task ? `（${taskNames[item.task] || item.task}）` : '')).join('、')
     return `${label}：${value.category_label || (value.status === 'untrained' ? '无需训练' : '训练来源未知')}`
-      + (datasets ? `（${datasets}）` : '')
+      + (role ? `；${role}` : '') + (datasets ? `；训练集：${datasets}` : '')
   }
   return [fact('融合', run.training?.fusion || null),
     ...(run.training?.downstream ? [fact('下游', run.training.downstream)] : [])].join('；')

@@ -6,10 +6,11 @@
 
 ## 2026-12-14 收尾状态
 
-- **生产融合算法：** 三台评测节点的 `/api/model-packages` 均只公开 AdaFusion、MTFusion、Pixel average 三个融合模型；每台另公开 M3FD YOLO、FMB SegFormer、MSRS SegFormer 三个下游评价器。旧运行时登记版本已退休但保留历史记录。AdaFusion 与 MTFusion 当前训练来源未声明，按 `unknown` 展示；Pixel average 是无参数基线，标记为 `untrained`。训练来源不会阻止评测或测试协议兼容的比较。
+- **生产融合算法：** 三台评测节点的 `/api/model-packages` 均只公开 AdaFusion、MTFusion、Pixel average 三个融合模型；每台另公开 M3FD YOLO、FMB SegFormer、MSRS SegFormer 三个下游评价器。旧运行时登记版本已退休但保留历史记录。本轮按 checkpoint SHA 补录 AdaFusion 的 DDL-12 来源、MTFusion 的 M3FD/FMB/RGBT-CC 来源及三个下游基准的融合图训练域；数据集声明不包含用户未提供的 split。Pixel average 为无参数基线，标记 `untrained`。训练来源仅作解释，不阻止评测或测试协议兼容的比较。
 - **MTFusion：** 生产包是预置原生适配，不依赖 DeepSeek 生成代码；M3FD 六类检测和 FMB 十五类分割都可使用真实 SAM 输入进行评测。MTFusion 的 AI 自动生成适配器仍暂缓。
 - **下游默认权重：** AdaFusion 和 Pixel average 在 M3FD/FMB/MSRS 上可以级联到各自兼容评价器。三节点共用 NAS 上的默认绑定文件 `/nas/lailihao103/projects/IVIF-Evaluation-System-Stage6/state/downstream-defaults.json`；旧文件曾指向已退休 YOLO ID，已更新为当前正式包，并保留 `downstream-defaults.pre-closeout-20261214.json` 备份。三台服务器上的 CPU 预检均确认默认 YOLO/SegFormer ID、任务协议和指标计划一致。
 - **节点与数据目录：** 三台服务器的正式模型 ID、11 个数据集及 15 个基础范围一致；含 DDL-12/TNO 条件项的 34 个范围选择端点逐节点检查成功。实际清单合计 12,846 个已部署样本。当前逐节点可评测性和已知边界详见[最终收尾与验收记录](FINAL-CLOSEOUT.md)。
+- **范围结论：** 生产模型选择器中的 3 个融合模型和 3 个默认下游任务评价器都已接入。其他本地源码候选及只有隔离 AI 试验记录的模型没有全部发布；它们的权重用途/协议/来源缺项列在本盘点后文，不能写成已全部生产可评。
 
 ### 当前正式模型 ID
 

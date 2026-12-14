@@ -141,6 +141,7 @@ class FleetTokenTests(unittest.TestCase):
                     "Authorization": "Bearer expired.invalid", "Origin": "http://127.0.0.1:18080",
                 })
                 self.assertEqual(invalid_bearer.status_code, 403)
+                self.assertEqual(invalid_bearer.json["code"], "node_token_invalid")
                 self.assertNotIn("WWW-Authenticate", invalid_bearer.headers)
                 blocked = client.get("/api/metrics", headers={
                     "Authorization": "Bearer " + token, "Origin": "http://evil.example",

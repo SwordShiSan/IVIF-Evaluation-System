@@ -10,12 +10,17 @@ from .run_inputs import RunInputError
 def with_configured_training(package):
     """Attach operator declarations when freezing a new run."""
     filename = os.getenv("IVIF_TRAINING_DECLARATIONS")
-    if filename and not package.get("training"):
-        declarations = json.loads(Path(filename).read_text(encoding="utf-8"))
+    path = Path(filename) if filename else Path(__file__).resolve().parents[1] / "deployment" / "training-declarations.json"
+    existing = package.get("training")
+    # Explicit declarations attached by an algorithm owner take precedence.
+    # System-generated unknown/untrained labels are only fallbacks and may be
+    # upgraded by the operator's checkpoint-SHA binding.
+    if not existing or existing.get("source") == "system":
+        declarations = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         key = package.get("weight_sha256") or package["code_sha256"]
         if key in declarations:
             return package | {"training": training_declaration(declarations[key], package.get("weight_sha256"))}
-    if not package.get("training"):
+    if not existing or existing.get("source") == "system":
         package_id = package.get("package")
         if isinstance(package_id, dict):
             package_id = package_id.get("package")
@@ -34,6 +39,15 @@ def training_declaration(value, digest):
     if not isinstance(value, dict) or value.get("status") not in {"declared", "untrained", "unknown"}:
         raise RunInputError("Specify a valid training declaration")
     status = value["status"]
+    role = value.get("role")
+    input_domain = value.get("input_domain")
+    if role is not None and (not isinstance(role, str) or role not in {"fusion", "downstream_baseline"}):
+        raise RunInputError("Invalid model role in training declaration")
+    if input_domain is not None and (not isinstance(input_domain, str)
+                                     or input_domain not in {"source_pair", "fused_image"}):
+        raise RunInputError("Invalid model input domain in training declaration")
+    if role == "downstream_baseline" and input_domain != "fused_image":
+        raise RunInputError("A downstream baseline must declare fused_image input")
     datasets = value.get("datasets", [])
     if not isinstance(datasets, list) or len(datasets) > 30 or bool(datasets) != (status == "declared"):
         raise RunInputError("Declare one or more training datasets for a trained checkpoint")
@@ -53,7 +67,7 @@ def training_declaration(value, digest):
         entries.append(entry)
     entries.sort(key=lambda row: tuple(value or "" for value in row.values()))
     return {"schema_version": 1, "status": status, "weight_sha256": digest,
-            "source": "user", "datasets": entries}
+            "source": "user", "role": role, "input_domain": input_domain, "datasets": entries}
 
 
 def training_facts(snapshot):

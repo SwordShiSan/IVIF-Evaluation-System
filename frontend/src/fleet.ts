@@ -49,6 +49,7 @@ let polling: ReturnType<typeof setInterval> | null = null
 let configRefreshedAt = 0
 let pollingNow = false
 let pollWaiters: (() => void)[] = []
+let configRefresh: Promise<void> | null = null
 
 function browserApiBase(apiBase: string) {
   if (!apiBase) return window.location.origin
@@ -77,27 +78,56 @@ function nodeForUrl(url: string) {
 }
 
 export async function refreshFleetConfig() {
-  const response = await fetch('/api/fleet/config', { credentials: 'same-origin', cache: 'no-store' })
-  if (!response.ok) throw new Error(`读取节点配置失败（${response.status}）`)
-  const config = await response.json() as {
-    primary_node_id: string
-    nodes: { id: string; label: string; api_base: string; token: string | null }[]
-  }
-  fleetPrimaryNode.id = config.primary_node_id
-  const current = new Map(fleetNodes.map(item => [item.id, item]))
-  const next = config.nodes.map(item => Object.assign(current.get(item.id) || {
-    id: item.id, label: item.label, api_base: item.api_base, token: item.token,
-    online: false, last_seen: null, devices: null, catalog_synced: false, error: null,
-  }, item))
-  fleetNodes.splice(0, fleetNodes.length, ...next)
-  configRefreshedAt = Date.now()
-  initialized = true
+  if (configRefresh) return configRefresh
+  configRefresh = (async () => {
+    const response = await fetch('/api/fleet/config', { credentials: 'same-origin', cache: 'no-store' })
+    if (!response.ok) throw new Error(`读取节点配置失败（${response.status}）`)
+    const config = await response.json() as {
+      primary_node_id: string
+      nodes: { id: string; label: string; api_base: string; token: string | null }[]
+    }
+    fleetPrimaryNode.id = config.primary_node_id
+    const current = new Map(fleetNodes.map(item => [item.id, item]))
+    const next = config.nodes.map(item => Object.assign(current.get(item.id) || {
+      id: item.id, label: item.label, api_base: item.api_base, token: item.token,
+      online: false, last_seen: null, devices: null, catalog_synced: false, error: null,
+    }, item))
+    fleetNodes.splice(0, fleetNodes.length, ...next)
+    configRefreshedAt = Date.now()
+    initialized = true
+  })()
+  try { await configRefresh } finally { configRefresh = null }
+}
+
+function canReplay(init: RequestInit) {
+  const body = init.body
+  return body == null || typeof body === 'string' || body instanceof FormData
+    || body instanceof URLSearchParams || body instanceof Blob || body instanceof ArrayBuffer
+    || ArrayBuffer.isView(body)
+}
+
+function nodeFetch(url: string, node: FleetNode, init: RequestInit) {
+  const headers = new Headers(init.headers)
+  if (node.token) headers.set('Authorization', `Bearer ${node.token}`)
+  return fetch(url, { ...init, headers, credentials: 'same-origin', cache: 'no-store' })
+}
+
+export async function fetchFleetNode(url: string, init: RequestInit = {}) {
+  const node = nodeForUrl(url)
+  if (!node) return fetch(url, init)
+  const rejectedToken = node.token
+  const response = await nodeFetch(url, node, init)
+  if (response.status !== 403 || !rejectedToken || !canReplay(init)) return response
+  const details = await response.clone().json().catch(() => ({})) as { code?: string }
+  if (details.code !== 'node_token_invalid') return response
+  try { await refreshFleetConfig() } catch { return response }
+  const refreshed = nodeForUrl(url)
+  if (!refreshed?.token || refreshed.token === rejectedToken) return response
+  return nodeFetch(url, refreshed, init)
 }
 
 async function fetchNode(node: FleetNode, path: string, init: RequestInit = {}) {
-  const headers = new Headers(init.headers)
-  if (node.token) headers.set('Authorization', `Bearer ${node.token}`)
-  return fetch(nodeUrl(node.id, path), { ...init, headers, credentials: 'same-origin', cache: 'no-store' })
+  return fetchFleetNode(nodeUrl(node.id, path), init)
 }
 
 export async function pollFleet() {

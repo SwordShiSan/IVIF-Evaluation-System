@@ -3,6 +3,7 @@
 日期：2026-12-14（Asia/Shanghai）
 范围：现有算法、数据集选择、三节点运行能力与当前未完成项。
 生产数据和服务位置：授权 NAS 项目目录 `IVIF-Evaluation-System-Stage6`；本记录不包含新模型推理任务。
+跨阶段进度、算法候选和保留工作汇总见[全阶段完成情况与收尾清单](PROJECT-STAGE-REVIEW.md)。
 
 ## 当前可用范围
 
@@ -69,19 +70,19 @@
 
 | 方向 | 当前状态 | 已明确保留的工作 |
 |---|---|---|
-| AI 接入与指标分析 | 按用户确认的第一阶段范围已标记完成；LangGraph 导入、通用 prompt、纠错验收、单/多算法分析与 Ours 已有记录，见[AI 阶段验收](AI-PHASE-VALIDATION.md) | 暂缓 MTFusion AI 自动生成适配器和聊天式评测；ZIP 上传成功登记、多候选权重选择、部署后常驻 worker 的独立端到端验收仍未完成 |
+| AI 接入与指标分析 | 按用户确认的范围标记完成；LangGraph 导入、通用 prompt、纠错验收、单/多算法分析与 Ours 已有记录，见[AI 阶段验收](AI-PHASE-VALIDATION.md) | 暂缓 MTFusion AI 自动生成适配器和聊天式评测；ZIP 上传成功登记、多候选权重选择、部署后常驻 worker 的独立端到端验收仍未完成 |
 | 算法/数据集目录 | 简易目录管理、统一测试集格式与管理界面已接入；当前 11 个生产数据集全部可选 | KAIST 因官方全量包约 36 GB 跳过；BTIFD 因 test 样本到归档成员映射未核实而未发布。新增候选继续遵守 test-only 和容量规则；训练来源只用于解释结果，未知不阻止评测或按相同测试协议对比 |
 | 多服务器 GPU | 三台服务器独立运行相同服务，网页能逐节点查询 GPU 并将单任务固定到节点+卡 | 不做跨服务器任务切片或节点间任务 RPC；独立任务分发不拆开单条评测 |
 
 ## 尚需注意的验收边界
 
-- 训练与测试来源用于说明“同数据集同划分/可能重叠”“同数据集不同划分”“跨数据集泛化”“相关数据集泛化”“无需训练”或“未知”。未知或跨数据集来源均可正常评测和比较；结果排名仍要求测试数据版本、范围、样本集合和计分协议兼容。当前融合目录中 AdaFusion、MTFusion 的训练来源未知；Pixel average 是无参数基线，不需要训练。
+- 训练与测试来源用于说明同数据集、跨数据集泛化、下游基准的输入域或来源未知，不作为评测准入和排名分组条件。排名仍要求测试数据版本、范围、样本集合和计分协议兼容。当前五份有权重生产模型已有 checkpoint SHA 绑定的来源声明且未推测 split；Pixel average 是无参数基线，不需要训练。详见[全阶段完成情况](PROJECT-STAGE-REVIEW.md#本轮模型训练来源声明)。
 - 数据集能够选择和预检不等于每个模型都已对全部样本完成整集推理。FLC-Rural 生产全量指标运行未完成；其他整集状态应以已有报告逐项为准。
-- 本次验证的是服务器 API、队列入口之前的预检和 GPU 遥测。用户报告 Edge 对正确登录反复弹窗；本机 SSH 隧道检查时已停止，导致页面目录请求无法加载。修复与后续浏览器复验见[认证与训练来源收尾记录](TRAINING-PROVENANCE-AND-CAMPUS-AUTH.md)。
+- 本次验证的是服务器 API、队列入口之前的预检和 GPU 遥测。用户曾报告 Edge 在登录后重复弹窗及节点 token 错误；当前处理结果和浏览器验收边界见[认证与训练来源收尾记录](TRAINING-PROVENANCE-AND-CAMPUS-AUTH.md)。
 - AI 对话式评测、MTFusion AI 生成适配、跨节点拆分任务、人群计数均未实现，属于用户明确暂缓的范围。
 
 ## 2026-12-14 训练来源与登录弹窗收尾
 
 修复提交 `2bcb50b` 已推送 GitHub `main` 并部署到 NAS `deployment/releases/workbench-training-auth-2bcb50b-2026-12-14-r1`。`deployment/current` 已切换，旧 r19 和数据发布链接保留；三节点 Web/worker 重启后均为 `RUNNING`，Bearer 与 CORS 预检、Basic 登录、健康接口和页面响应均通过。失效跨节点 token 不再返回会触发浏览器弹窗的 Basic challenge。
 
-生产六个模型包中五个带权重包（AdaFusion、MTFusion、M3FD YOLO、FMB SegFormer、MSRS SegFormer）来源字段为空，系统统一显示为“训练来源未知”；Pixel average 显示为“无需训练”。未知或不同训练集都能运行和参与同测试协议比较，比较页及 CSV 会显示训练/测试关系。详见[训练来源与校园网认证收尾记录](TRAINING-PROVENANCE-AND-CAMPUS-AUTH.md)。
+生产六个模型包中五个带权重包按用户确认的训练集和融合/下游角色，以 checkpoint SHA-256 绑定训练声明；三种默认下游模型标记为以融合图像为输入的基准权重。训练来源不限制评测或相同测试协议下的比较，未声明划分时如实显示“划分待确认”。Pixel average 显示为“无需训练”。训练来源也进入运行详情和离线 HTML 报告。详见[训练来源与校园网认证收尾记录](TRAINING-PROVENANCE-AND-CAMPUS-AUTH.md)。

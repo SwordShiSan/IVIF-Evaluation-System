@@ -12,7 +12,7 @@ type Algorithm = {
   version: string
   status: 'PUBLISHED' | 'RETIRED'
   legacy?: boolean
-  training?: { status?: string; datasets?: { dataset_id: string; split?: string }[] }
+  training?: { status?: string; role?: string; input_domain?: string; datasets?: { dataset_id: string; split?: string; task?: string }[] }
   capabilities?: { inputs?: string[]; artifacts?: string[] }
   metadata?: Record<string, unknown>
 }
@@ -46,7 +46,14 @@ function trainingText(row: Algorithm) {
   const training = row.training
   if (training?.status === 'untrained') return '无需训练'
   if (!training?.datasets?.length) return '来源未知（可照常评测和比较）'
-  return training.datasets.map(item => `${item.dataset_id}${item.split ? ` · ${item.split}` : ''}`).join('、')
+  const role = training.role === 'downstream_baseline' ? '下游基准权重 · 融合图像输入'
+    : training.role === 'fusion' ? '融合算法 · 红外/可见光源图输入' : ''
+  const taskName: Record<string, string> = { image_fusion: '图像融合',
+    object_detection_on_fused_images: '融合图像目标检测',
+    semantic_segmentation_on_fused_images: '融合图像语义分割' }
+  const datasets = training.datasets.map(item => `${item.dataset_id}${item.split ? ` · ${item.split}` : ''}`
+    + (item.task ? ` · ${taskName[item.task] || item.task}` : '')).join('、')
+  return [role, datasets].filter(Boolean).join('；')
 }
 
 onMounted(load)

@@ -12,6 +12,15 @@ const samples = Array.from({ length: 21 }, (_, index) => {
 
 test('keeps full-range and cross-page subset selection distinct on desktop and mobile', async ({ page }) => {
   const previews: Record<string, unknown>[] = []
+  let fleetConfigRequests = 0
+  let staleDeviceRequests = 0
+  await page.route('**/api/fleet/config', route => {
+    fleetConfigRequests += 1
+    return route.fulfill({ json: { node_id: '10358', primary_node_id: '10358', nodes: [{
+      id: '10358', label: '测试节点', api_base: '',
+      token: fleetConfigRequests === 1 ? 'expired-token' : 'refreshed-token',
+    }] } })
+  })
   await page.route('**/api/datasets', route => route.fulfill({ json: { datasets: [{
     dataset_id: 'm3fd', dataset_version: 'test', default_scope: 'val', manifest_sha256: 'a'.repeat(64),
     deployed_only: true,
@@ -29,9 +38,23 @@ test('keeps full-range and cross-page subset selection distinct on desktop and m
     capabilities: { inputs: ['infrared', 'visible'], artifacts: ['fused_image'] },
   }] } }))
   await page.route('**/api/runs?limit=3', route => route.fulfill({ json: { runs: [], sources: [], has_more: false } }))
-  await page.route('**/api/devices', route => route.fulfill({ json: {
-    devices: [{ device: 'cpu', name: 'CPU' }, { device: 'cuda:8', name: 'NVIDIA GPU 8' }], gpu_issue: null,
-  } }))
+  await page.route('**/api/devices', route => {
+    if (route.request().headers().authorization === 'Bearer expired-token') {
+      staleDeviceRequests += 1
+      return route.fulfill({ status: 403, contentType: 'application/json',
+        body: JSON.stringify({ code: 'node_token_invalid', error: 'Node access token expired or invalid' }) })
+    }
+    return route.fulfill({ json: {
+      devices: [{ device: 'cpu', name: 'CPU' }, { device: 'cuda:8', name: 'NVIDIA GPU 8' }], gpu_issue: null,
+      capabilities: { runner_mode: 'trusted-local', ai_sandbox: false }, runtime: {}, catalog_digest: 'catalog-test',
+      gpu_telemetry: { captured_at: '2026-12-14T00:00:00Z', devices: [{ device: 'cuda:8', index: 8,
+        physical_index: 8, gpu_uuid: 'GPU-88888888-8888-8888-8888-888888888888', name: 'NVIDIA GPU 8',
+        memory_used_mb: 1000, memory_total_mb: 24000, memory_free_mb: 23000, utilization_percent: 5,
+        queued_runs: 0, running_runs: 0, cuda_healthy: true, status: 'available', recommendable: true,
+        error: null }], issue: null,
+        minimum_free_memory_mb: 8192 },
+    } })
+  })
   await page.route('**/api/datasets/m3fd/samples?*', async route => {
     const url = new URL(route.request().url())
     const offset = Number(url.searchParams.get('offset') || 0)
@@ -53,6 +76,10 @@ test('keeps full-range and cross-page subset selection distinct on desktop and m
   })
 
   await page.goto('/new')
+  await expect(page.getByLabel('模型版本').locator('option[value="pixel-average-v1"]')).toHaveCount(1)
+  expect(fleetConfigRequests).toBeGreaterThanOrEqual(2)
+  expect(staleDeviceRequests).toBeGreaterThanOrEqual(1)
+  await page.getByLabel('计算资源').selectOption('cpu')
   await page.getByLabel('模型版本').selectOption('pixel-average-v1')
   await page.getByLabel('样本选择').selectOption('selected')
   await page.getByRole('checkbox', { name: '选择样本 00000' }).check()
@@ -81,7 +108,9 @@ test('keeps full-range and cross-page subset selection distinct on desktop and m
   const preflight = page.getByRole('button', { name: '运行预检' })
   await expect(preflight).toBeDisabled()
   await page.getByRole('checkbox', { name: '选择样本 00020' }).check()
-  await page.getByLabel('运行设备').selectOption('cuda:8')
+  await page.getByLabel('计算资源').selectOption('manual')
+  await page.getByLabel('评测服务器').selectOption('10358')
+  await page.getByLabel('评测 GPU').selectOption('cuda:8')
   await preflight.click()
   await expect(page.getByTestId('preview-ready')).toBeVisible()
   expect(previews[1]).toMatchObject({
@@ -103,8 +132,21 @@ test('downloads a complete result package from run details', async ({ page }) =>
     tasks: {}, metrics: [{ id: 'en', family: 'fusion', higher_better: true }],
     manifest_sha256: 'a'.repeat(64), dataset_version: 'test', seed: 12345,
     metric_runtime: { en: 'numpy' }, model_sha256: null, protocol_version: 3,
+    training: { fusion: { status: 'declared', category: 'different_dataset_generalization',
+      category_label: '跨数据集泛化评测', role: 'fusion', input_domain: 'source_pair',
+      datasets: [{ dataset_id: 'ddl-12', task: 'image_fusion' }] }, downstream: null },
   }
   let requested: unknown
+  await page.route('**/api/fleet/config', route => route.fulfill({ json: {
+    node_id: 'local', primary_node_id: 'local',
+    nodes: [{ id: 'local', label: '本机', api_base: '', token: 'test-token' }],
+  } }))
+  await page.route('**/api/devices', route => route.fulfill({ json: {
+    devices: [{ device: 'cpu', name: 'CPU' }], gpu_issue: null,
+    capabilities: { runner_mode: 'trusted-local', ai_sandbox: false }, runtime: {}, catalog_digest: 'catalog-test',
+    gpu_telemetry: { captured_at: '2026-12-14T00:00:00Z', devices: [], issue: null,
+      minimum_free_memory_mb: 8192 },
+  } }))
   await page.route('**/api/runs/package-run?source=main', route => route.fulfill({ json: run }))
   await page.route('**/api/runs/package-run/summary?source=main', route => route.fulfill({ json: summary }))
   await page.route('**/api/runs/package-run/package?source=main', async route => {

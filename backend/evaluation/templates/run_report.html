@@ -18,6 +18,7 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,t
 </head>
 <body>
 <main>
+{% set training_task_labels = {'image_fusion': '图像融合', 'object_detection_on_fused_images': '融合图像目标检测', 'semantic_segmentation_on_fused_images': '融合图像语义分割'} %}
 <header>
   <p>IVIF 评测报告</p>
   <h1>{{ run.model_name }} · {{ run.dataset_id | upper }}</h1>
@@ -30,6 +31,13 @@ table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th,t
     <dt>随机种子</dt><dd>{{ run.seed }}</dd>
     <dt>清单 SHA-256</dt><dd>{{ run.manifest_sha256 }}</dd>
     <dt>融合权重 SHA-256</dt><dd>{{ run.model_sha256 or '无独立权重' }}</dd>
+    {% if run.training %}
+    {% for label, fact in [('融合模型训练来源', run.training.fusion), ('下游基准训练来源', run.training.downstream)] %}
+    {% if fact %}
+    <dt>{{ label }}</dt><dd>{{ fact.category_label }}{% if fact.role == 'downstream_baseline' %} · 下游基准权重，融合图像输入{% elif fact.role == 'fusion' %} · 融合算法，红外/可见光源图输入{% endif %}{% if fact.datasets %} · 训练数据：{% for item in fact.datasets %}{{ item.dataset_id }}{% if item.split %}/{{ item.split }}{% endif %}{% if item.task %}（{{ training_task_labels.get(item.task, item.task) }}）{% endif %}{% if not loop.last %}、{% endif %}{% endfor %}{% endif %}</dd>
+    {% endif %}
+    {% endfor %}
+    {% endif %}
     {% if run.task_protocol %}
     <dt>任务路径</dt><dd>{{ run.task_protocol.source }} · {{ run.task_protocol.get('weight_source', 'native') }}</dd>
     <dt>任务权重 SHA-256</dt><dd>{{ run.task_protocol.weight_sha256 or '无独立权重' }}</dd>

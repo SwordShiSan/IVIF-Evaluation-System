@@ -50,7 +50,7 @@ def create_service():
                 return None
             # A rejected fetch token must not trigger the browser's native
             # Basic Auth dialog. The UI can refresh its short-lived token.
-            return Response('{"error":"Node access token expired or invalid"}\n', 403,
+            return Response('{"error":"Node access token expired or invalid","code":"node_token_invalid"}\n', 403,
                             {"Content-Type": "application/json", "Cache-Control": "no-store"})
         headers = {"Cache-Control": "no-store"}
         if not request.path.startswith("/api/"):

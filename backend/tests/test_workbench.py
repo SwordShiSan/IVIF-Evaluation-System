@@ -369,6 +369,27 @@ class WorkbenchTests(unittest.TestCase):
         self.assertIn("0.9", html)
         self.assertIn("IoU ≥ 0.5", html)
 
+    def test_offline_report_includes_training_relation_and_fused_image_baseline_domain(self):
+        run = {
+            "model_name": "AdaFusion", "dataset_id": "m3fd", "source": "main", "id": RUN_A,
+            "status": "SUCCEEDED", "scope": "val", "condition": None, "planned_count": 1,
+            "device": "cpu", "seed": 12345, "manifest_sha256": "manifest", "model_sha256": "weight",
+            "task_protocol": None, "rows": [], "tasks": {},
+            "training": {"fusion": {"status": "declared", "category": "different_dataset_generalization",
+                "category_label": "跨数据集泛化评测", "role": "fusion", "input_domain": "source_pair",
+                "datasets": [{"dataset_id": "ddl-12", "task": "image_fusion"}]},
+                "downstream": {"status": "declared", "category": "same_dataset_split_unknown",
+                "category_label": "同一数据集，划分待确认", "role": "downstream_baseline",
+                "input_domain": "fused_image", "datasets": [{"dataset_id": "m3fd",
+                "task": "object_detection_on_fused_images"}]}},
+        }
+        active = SimpleNamespace(summary=lambda: run)
+        with self.client.application.app_context(), patch("evaluation.workbench._report_figures", return_value=[]):
+            html = _render_report(active, []).decode("utf-8")
+        self.assertIn("跨数据集泛化评测", html)
+        self.assertIn("下游基准权重，融合图像输入", html)
+        self.assertIn("融合图像目标检测", html)
+
     def test_result_package_contains_full_tables_verified_evidence_and_offline_report(self):
         response = self.client.post(f"/api/runs/{RUN_B}/package?source=previous", json={"sample_keys": [KEY]})
         self.assertEqual(response.status_code, 200)

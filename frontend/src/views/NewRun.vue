@@ -344,7 +344,7 @@ async function submit() {
           <summary>查看服务器 GPU 状态</summary>
           <div v-for="node in fleetNodes" :key="node.id" class="node-device-row">
             <b>{{ node.label }}</b><span>{{ node.online ? (node.catalog_synced ? '在线 · 目录已同步' : '在线 · 目录同步中') : '离线' }}</span>
-            <div v-if="node.devices?.gpu_telemetry.devices.length" class="inline-tags">
+            <div v-if="node.devices?.gpu_telemetry?.devices.length" class="inline-tags">
               <span v-for="gpu in node.devices.gpu_telemetry.devices" :key="gpu.gpu_uuid || gpu.device" class="tag">
                 {{ gpu.device }} · 物理 GPU {{ gpu.physical_index ?? '—' }} · {{ deviceStatusName(gpu.status) }} · {{ gpu.memory_free_mb ?? '—' }} MiB 空闲
               </span>

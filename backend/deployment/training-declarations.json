@@ -1,0 +1,44 @@
+{
+  "0d31fa0f1f3b7fa3a4c62a8f7bdc2235dd0758467c3ef25ba2bb4fcf6f50e994": {
+    "status": "declared",
+    "role": "fusion",
+    "input_domain": "source_pair",
+    "datasets": [
+      { "dataset_id": "ddl-12", "task": "image_fusion" }
+    ]
+  },
+  "0fd3db65ac8cd5c9ba1669a7e58c33996f900b036d2390293ad07971cc54abb7": {
+    "status": "declared",
+    "role": "fusion",
+    "input_domain": "source_pair",
+    "datasets": [
+      { "dataset_id": "fmb", "task": "image_fusion" },
+      { "dataset_id": "m3fd", "task": "image_fusion" },
+      { "dataset_id": "rgbt-cc", "task": "image_fusion" }
+    ]
+  },
+  "85445603df409e04cd3aa4c99efd810de150a732c052e9d700cf759675b70d23": {
+    "status": "declared",
+    "role": "downstream_baseline",
+    "input_domain": "fused_image",
+    "datasets": [
+      { "dataset_id": "m3fd", "task": "object_detection_on_fused_images" }
+    ]
+  },
+  "d83480499775322661ceb9615eb7e4c50c419fd935eb8e5e90647fd28d3e65c0": {
+    "status": "declared",
+    "role": "downstream_baseline",
+    "input_domain": "fused_image",
+    "datasets": [
+      { "dataset_id": "fmb", "task": "semantic_segmentation_on_fused_images" }
+    ]
+  },
+  "3f02353df08eb031e63d47a0b919e4354f100a1684549c05d0cf132d8d44f10e": {
+    "status": "declared",
+    "role": "downstream_baseline",
+    "input_domain": "fused_image",
+    "datasets": [
+      { "dataset_id": "msrs", "task": "semantic_segmentation_on_fused_images" }
+    ]
+  }
+}
