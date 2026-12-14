@@ -18,7 +18,7 @@ const nodeId = ref('')
 const offset = ref(0)
 const more = ref(false)
 const metrics = ref<Metric[]>([])
-const result = ref<{ runs: ComparedRun[]; higher_better: boolean; training_policy?: 'strict' | 'legacy' } | null>(null)
+const result = ref<{ runs: ComparedRun[]; higher_better: boolean; training_policy?: 'informational' } | null>(null)
 const violinGroups = ref<{ key: string; label: string; series: ViolinSeries[] }[]>([])
 const violinLoading = ref(false)
 const violinError = ref('')
@@ -66,6 +66,16 @@ watch(selectionKey, () => {
 }, { flush: 'sync' })
 
 function included(run: Run) { return selected.value.some(item => key(item) === key(run)) }
+function trainingSummary(run: ComparedRun) {
+  const fact = (label: string, value: NonNullable<ComparedRun['training']>['fusion'] | null) => {
+    if (!value) return `${label}：—`
+    const datasets = (value.datasets || []).map(item => `${item.dataset_id}${item.split ? `/${item.split}` : ''}`).join('、')
+    return `${label}：${value.category_label || (value.status === 'untrained' ? '无需训练' : '训练来源未知')}`
+      + (datasets ? `（${datasets}）` : '')
+  }
+  return [fact('融合', run.training?.fusion || null),
+    ...(run.training?.downstream ? [fact('下游', run.training.downstream)] : [])].join('；')
+}
 function toggle(run: Run) {
   if (included(run)) selected.value = selected.value.filter(item => key(item) !== key(run))
   else if (selected.value.length < 8) selected.value = [...selected.value, run]
@@ -79,10 +89,9 @@ async function compare() {
       const response = await send(runApi(run, '/snapshot'))
       return response.json() as Promise<Record<string, any>>
     }))
-    const strictTraining = snapshots.some(snapshot => !!snapshot.model?.training)
     const perRun = await Promise.all(selected.value.map(run => nodeApi<NonNullable<typeof result.value>>(
       run.node_id, '/api/run-comparisons', post({ metric: selectedMetric.value, condition: condition.value,
-        strict_training: strictTraining, runs: [{ id: run.id, source: run.source }] }))))
+        runs: [{ id: run.id, source: run.source }] }))))
     const entries = perRun.map((item, index) => ({ ...item.runs[0], node_id: selected.value[index].node_id,
       node_label: selected.value[index].node_label || nodeLabel(selected.value[index].node_id) }))
     const groups = new Map<string, ComparedRun[]>()
@@ -119,7 +128,7 @@ async function compare() {
         })
     }
     const data = { runs: entries, higher_better: perRun[0]?.higher_better ?? true,
-      training_policy: strictTraining ? 'strict' as const : 'legacy' as const }
+      training_policy: 'informational' as const }
     if (signature === selectionKey.value) {
       result.value = data
       await loadViolinGroups(data, signature)
@@ -167,13 +176,13 @@ async function loadViolinGroups(data: NonNullable<typeof result.value>, signatur
 function downloadCsv() {
   if (!result.value) return
   const escape = (value: unknown) => '"' + String(value ?? '').replaceAll('"', '""') + '"'
-const header = ['运行 ID', '服务器', '来源', '模型', '数据集', '范围', '条件', '指标', '分数',
+const header = ['运行 ID', '服务器', '来源', '模型', '数据集', '范围', '条件', '指标', '分数', '训练来源与评测关系',
     '成功数', '计划数', '任务路径', '权重来源', '权重 SHA-256', '组内排名', '比较组',
     '不可比原因', '对照说明']
   const rows = result.value.runs.map(row => [
     row.id, row.node_label || nodeLabel(row.node_id), sourceName(row.source), row.model_name,
     datasetsName[row.dataset_id] || row.dataset_id,
-    row.scope, row.condition, metricName(selectedMetric.value), row.row?.mean,
+    row.scope, row.condition, metricName(selectedMetric.value), row.row?.mean, trainingSummary(row),
     row.row?.success_count, row.row?.planned_count, taskName(row.task_protocol),
     weightName(row.task_protocol), row.task_protocol?.weight_sha256 || '', row.rank,
     row.group, row.reason, row.comparisons.map(item => item.id.slice(0, 8) + ': ' + item.reason).join('；'),
@@ -220,14 +229,15 @@ const header = ['运行 ID', '服务器', '来源', '模型', '数据集', '范�
   <section v-if="result" class="card table-card spaced">
     <div class="section-heading table-padding"><div>
       <h2>{{ metricName(selectedMetric) }} <small class="muted">{{ condition || '总体' }}</small></h2>
-      <p v-if="result.training_policy === 'legacy'" class="muted">历史运行按测试协议比较，训练来源待核实。</p>
+      <p class="muted">比较分组依据测试数据、样本与评分协议；训练来源作为背景说明，不阻止跨数据集或来源未知的对比。</p>
       <p class="direction"><component :is="result.higher_better ? ArrowUp : ArrowDown" :size="15"/> {{ result.higher_better ? '越高越好' : '越低越好' }} <span v-if="selectedMetricInfo">· {{ familyName[selectedMetricInfo.family] }}</span></p>
     </div><button class="button outline push" @click="downloadCsv"><Download :size="16"/> 下载比较 CSV</button></div>
-    <div class="table-scroll"><table><thead><tr><th>运行</th><th>分数</th><th>成功 / 计划</th><th>任务与权重</th><th>组内排名</th><th>比较说明</th></tr></thead>
+    <div class="table-scroll"><table><thead><tr><th>运行</th><th>分数</th><th>成功 / 计划</th><th>任务与权重</th><th>训练来源 / 评测关系</th><th>组内排名</th><th>比较说明</th></tr></thead>
       <tbody><tr v-for="row in result.runs" :key="key(row)">
         <td><RouterLink class="table-title" :to="runPath(row)">{{ row.model_name }}</RouterLink><small>{{ row.node_label || nodeLabel(row.node_id) }} · {{ datasetsName[row.dataset_id] }} · {{ sourceName(row.source) }} · {{ row.id.slice(0, 8) }}</small></td>
         <td class="numeric strong">{{ number(row.row?.mean) }}</td><td>{{ row.row ? row.row.success_count + ' / ' + row.row.planned_count : '—' }}</td>
         <td>{{ taskName(row.task_protocol) }}<small>{{ weightName(row.task_protocol) }} {{ row.task_protocol?.weight_sha256?.slice(0, 8) }}</small></td>
+        <td class="wrap-cell"><small>{{ trainingSummary(row) }}</small></td>
         <td><span v-if="row.rank" class="tag">第 {{ row.rank }} 名</span><span v-else>—</span><small v-if="row.group" class="digest">{{ row.group.slice(0, 8) }}</small></td>
         <td class="wrap-cell"><span v-if="row.reason">{{ row.reason }}</span><small v-for="item in row.comparisons" :key="key(item)">{{ item.id.slice(0, 8) }} · {{ item.reason }}</small></td>
       </tr></tbody>

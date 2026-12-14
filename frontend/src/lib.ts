@@ -253,6 +253,10 @@ export interface ComparedRun {
   scope: string
   condition: string | null
   task_protocol: Protocol | null
+  training?: {
+    fusion: { status: string; category: string; category_label: string; datasets: { dataset_id: string; split?: string | null }[] }
+    downstream: { status: string; category: string; category_label: string; datasets: { dataset_id: string; split?: string | null }[] } | null
+  }
   row: MetricRow | null
   rank: number | null
   group: string | null

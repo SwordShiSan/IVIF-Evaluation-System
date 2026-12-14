@@ -29,7 +29,7 @@
   | NII-CU MAPD | val | 900 | `b46911f38124874f3ad8298aa1e063093c20fd805cace2829f5f87523d91beca` | `aeca4238167f29eef15e4b66f6a242301e3570e2db10adf8c365b7340a555f5a` | 融合、IQA |
 
 - **全目录与任务协议：** 认证 API 返回 11 个数据集。新增六个范围及其配对、标签、SAM/源文件清单均通过服务器 inventory 校验；五个迁移候选共 3,484 个新增文件 hardlink，现有 release 文件共 32,579 个 hardlink。LLVIP 仍仅开放融合/IQA，DDL-12 仅开放 IQA；M3FD 保持融合/IQA/检测，FMB 和 MSRS 保持融合/IQA/分割。人群计数未实现。NII-CU、AIRST-CS 与 FLC-Rural 的检测标注保留供审计，但当前没有匹配的检测器/类别协议，不开放检测指标。
-- **算法目录：** 正式融合算法版本仅保留 AdaFusion、MTFusion、Pixel Average 三项；三份遗留权重的训练数据来源均明确标记为 `unknown`，公平比较页不得把它们当作同训练来源结果。M3FD YOLO 与 FMB/MSRS SegFormer 继续作为独立下游评价器。
+- **算法目录：** 正式融合算法版本仅保留 AdaFusion、MTFusion、Pixel Average 三项；AdaFusion 和 MTFusion 的训练来源为 `unknown`，Pixel Average 是无需训练的无参数基线。三者均可按兼容的测试协议比较，结果保留训练来源说明。M3FD YOLO 与 FMB/MSRS SegFormer 继续作为独立下游评价器。
 - **备份与恢复：** 切换前 SQLite 在线备份位于 `deployment/state-backups/runs-before-dataset-catalog-r2-2026-12-13.sqlite3`，SHA-256 为 `6dc092368c17ce8c70ea79efbb02fd55e21352cc5bc906abbf94088202dda26a`。备份在临时空目录恢复副本中通过 `PRAGMA integrity_check=ok`；恢复副本保有 27 条既有运行、3 个已发布融合算法和切换前的 1 个版本化数据集行。生产库切换后含 6 个版本化数据集行；旧式内置五数据集清单仍按原有兼容路径提供。回退目标数据 release r1 仍保留。恢复演练未覆盖训练图像或重新推理。
 - **生产服务：** Web 与 worker 均为 `RUNNING`；切换后历史仍为 25 成功、1 部分成功、1 失败，共 27 条，没有新增评测或改写历史。演示凭据认证后 readiness 为 HTTP 200、首页为 HTTP 200；匿名 readiness 为 HTTP 401。本机 SSH 隧道访问复核返回相同结果，并能读取全部 11 个数据集及其 API 样本分母。
 - **指标验收边界：** TNO、VIFB、RoadScene、AIRST-CS、NII-CU MAPD 的 18 项逐图评测已在隔离环境全范围完成；FLC-Rural 在生产版本上完成真实 CPU 单样本 18 项验收。目录上线没有触发其余数据的全量重新推理；样本“可选且可预检”不代表已对该范围所有模型完成整集运行。
@@ -170,7 +170,7 @@ python scripts/prepare_roadscene_dataset.py `
 
 | 核验项 | 结果 |
 |---|---|
-| 源码与权重 | 本地源包 `mmif-emma-m3fd.zip` SHA-256=`1efb766537884701901aba4457055241a006fc8c49ad38a259921990a2cc46dd`；选择作者 M3FD 测试入口使用的 `model/EMMA.pth`，权重 SHA-256=`04e8f2cbc5cab7ae7c5c84303109b7c8ac3bf031d861a6b2d4819eee7ed94e1f`。训练数据和 split 未由源码/README 证明，声明为 `unknown`，不能纳入同训练集公平比较组。 |
+| 源码与权重 | 本地源包 `mmif-emma-m3fd.zip` SHA-256=`1efb766537884701901aba4457055241a006fc8c49ad38a259921990a2cc46dd`；选择作者 M3FD 测试入口使用的 `model/EMMA.pth`，权重 SHA-256=`04e8f2cbc5cab7ae7c5c84303109b7c8ac3bf031d861a6b2d4819eee7ed94e1f`。训练数据和 split 未由源码/README 证明，声明为 `unknown`；系统可按兼容测试协议比较，并在分析中保留未知来源标记。 |
 | AI 导入与自纠错 | DeepSeek `deepseek-flash`、prompt `import-17-langgraph`。首轮真实样本试跑把可见光 RGB 送入单通道编码器而失败；agent 根据 traceback 和 `Ufuser` 输入结构将模型输入改为可见光 Y 通道，第二轮通过。导入 ID `245b157955a44a4caa2ca55809b4ff16`，隔离模型 ID `c35fbcc5950068c83812c2fdad91c41136698b79d4c9829f7237f9ae86d3f456`。 |
 | 系统运行 | M3FD `val/00048`，模型设备 `cuda:3`，标准 API/worker 运行 ID `5475dd3792154ae98c8b2b774083e1c8`。生成 1024×768 融合 PNG，EN=`6.648374275149335`；EN 是传统 CPU 指标，因此运行记录中的指标设备为 CPU 不代表模型在 CPU 推理。 |
 | 作者输出对照 | 在可被作者脚本直接处理的 32 倍数尺寸分支上，用相同输入和权重复算。融合图解码尺寸均为 1024×768，786,432 个像素全部一致，最大通道差 0。系统图 SHA-256=`be7f42ceb14d4c5b9f0be5040cdb18e23c857a5a93a199f48583797593f0c8db`；作者参考图 SHA-256=`3a83ec01473293af15a6acaaea4e2fd6b454b78face316ce6421d2a146559260`。 |
@@ -216,7 +216,7 @@ python scripts/prepare_roadscene_dataset.py `
 1. **数据选择：** 新增 FLC-Rural、RoadScene、TNO、VIFB、AIRST-CS、NII-CU MAPD 六个评测范围；KAIST 36.3 GB 全量包按用户要求跳过，BTIFD 因官方 test 成员映射待核实而未导入。范围和来源见[候选登记表](DATASET-CANDIDATE-REGISTER.md)。
 2. **真实指标验收：** TNO、VIFB、RoadScene、NII-CU MAPD、AIRST-CS 的隔离 GPU 全范围 18 项指标运行完成；FLC-Rural 完成生产 API/worker 真实 CPU 单样本 18 项验收。无需为了目录导入重复执行全部模型推理。
 3. **生产发布与校园访问：** 2026-12-13 切换至 `full-data-2026-12-13-stage2-catalog-r2`，认证 API 返回 11 个可用数据集和全部开放样本分母；经本机 SSH 隧道验证首页 200、匿名 readiness 401、认证 readiness 200。详细部署记录见上方“生产数据目录发布与校园网验收”。
-4. **目录与算法：** 新数据版本使用 `paired-modalities-v1`；历史清单、模型和运行兼容保留。生产融合算法只发布 AdaFusion、MTFusion、Pixel Average 三项，训练来源未声明的 checkpoint 保持 `unknown`；其它 AI 验收模型不因此自动发布。
+4. **目录与算法：** 新数据版本使用 `paired-modalities-v1`；历史清单、模型和运行兼容保留。生产融合算法只发布 AdaFusion、MTFusion、Pixel Average 三项；前两者来源未知，Pixel Average 无需训练，均可按测试协议比较；其它 AI 验收模型不因此自动发布。
 5. **后续范围：** 多服务器/GPU 调度、更多数据集和更多算法权重验证留在后续阶段，不阻塞本变更归档。
 
 ## 2026-12-12 AIRST-CS test-only 获取与清洗续记

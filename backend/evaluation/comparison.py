@@ -5,7 +5,7 @@ from collections import defaultdict
 from .datasets import _digest
 from .metrics import METRICS, TASK_FAMILIES
 from .review import ReviewError
-from .training import comparison_training_signature
+from .training import training_facts
 
 
 # Stage-three MTFusion reference contexts have fixed postprocessing and scoring.
@@ -80,11 +80,11 @@ def compare(reviews, metric, condition, *, strict_training=False):
     entries = []
     groups = defaultdict(list)
     signatures = {}
-    training_signatures = {}
     for review in reviews:
         entry = {key: review.info.get(key) for key in ("id", "source", "status", "model_name",
                                                        "dataset_id", "scope", "condition", "task_protocol")}
-        entry.update(row=None, rank=None, group=None, reason=None, comparisons=[])
+        entry.update(row=None, rank=None, group=None, reason=None, comparisons=[],
+                     training=training_facts(review.snapshot))
         try:
             summary = review.summary()
             row = next((item for item in summary["rows"]
@@ -93,10 +93,6 @@ def compare(reviews, metric, condition, *, strict_training=False):
             if row is None:
                 raise ValueError("此运行没有该指标或条件")
             signature, dataset, keys = _signature(review, summary, row, metric, condition)
-            if strict_training:
-                training = comparison_training_signature(review.snapshot, METRICS[metric].family in TASK_FAMILIES)
-                training_signatures[entry["source"], entry["id"]] = training
-                signature = _digest([signature, training])
         except (ReviewError, ValueError) as error:
             entry["reason"] = str(error)
         else:
@@ -126,9 +122,6 @@ def compare(reviews, metric, condition, *, strict_training=False):
                 continue
             if left[1:] != right[1:]:
                 reason = "数据版本、范围或样本集合不同"
-            elif strict_training and training_signatures[entry["source"], entry["id"]] != (
-                    training_signatures[other["source"], other["id"]]):
-                reason = "训练数据或监督条件不同"
             else:
                 a, b = entry["task_protocol"] or {}, other["task_protocol"] or {}
                 if METRICS[metric].family not in TASK_FAMILIES:
@@ -141,4 +134,4 @@ def compare(reviews, metric, condition, *, strict_training=False):
                     reason = "任务配置、设备或计分分母不同"
             entry["comparisons"].append({"id": other["id"], "source": other["source"], "reason": reason})
     return {"metric": metric, "condition": condition, "higher_better": higher_better,
-            "training_policy": "strict" if strict_training else "legacy", "runs": entries}
+            "training_policy": "informational", "runs": entries}

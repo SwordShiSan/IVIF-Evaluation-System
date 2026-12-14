@@ -6,7 +6,7 @@
 
 ## 2026-12-14 收尾状态
 
-- **生产融合算法：** 三台评测节点的 `/api/model-packages` 均只公开 AdaFusion、MTFusion、Pixel average 三个融合模型；每台另公开 M3FD YOLO、FMB SegFormer、MSRS SegFormer 三个下游评价器。旧运行时登记版本已退休但保留历史记录。当前正式模型 ID 见下表；三个融合包尚未保存 `training` 声明，运行冻结时按 `status=unknown` 处理，因此须补充真实训练集和划分后才能进入严格的同训练来源比较。
+- **生产融合算法：** 三台评测节点的 `/api/model-packages` 均只公开 AdaFusion、MTFusion、Pixel average 三个融合模型；每台另公开 M3FD YOLO、FMB SegFormer、MSRS SegFormer 三个下游评价器。旧运行时登记版本已退休但保留历史记录。AdaFusion 与 MTFusion 当前训练来源未声明，按 `unknown` 展示；Pixel average 是无参数基线，标记为 `untrained`。训练来源不会阻止评测或测试协议兼容的比较。
 - **MTFusion：** 生产包是预置原生适配，不依赖 DeepSeek 生成代码；M3FD 六类检测和 FMB 十五类分割都可使用真实 SAM 输入进行评测。MTFusion 的 AI 自动生成适配器仍暂缓。
 - **下游默认权重：** AdaFusion 和 Pixel average 在 M3FD/FMB/MSRS 上可以级联到各自兼容评价器。三节点共用 NAS 上的默认绑定文件 `/nas/lailihao103/projects/IVIF-Evaluation-System-Stage6/state/downstream-defaults.json`；旧文件曾指向已退休 YOLO ID，已更新为当前正式包，并保留 `downstream-defaults.pre-closeout-20261214.json` 备份。三台服务器上的 CPU 预检均确认默认 YOLO/SegFormer ID、任务协议和指标计划一致。
 - **节点与数据目录：** 三台服务器的正式模型 ID、11 个数据集及 15 个基础范围一致；含 DDL-12/TNO 条件项的 34 个范围选择端点逐节点检查成功。实际清单合计 12,846 个已部署样本。当前逐节点可评测性和已知边界详见[最终收尾与验收记录](FINAL-CLOSEOUT.md)。
@@ -25,8 +25,8 @@
 ## 2026-12-13 阶段状态历史记录
 
 - 已完成本地算法/下游评价器目录盘点。当前有明确隔离 AI 单样本验收证据的新增融合包为 MMIF-CDDFuse、MMIF-EMMA 和 Text-IF；AdaFusion、MTFusion、M3FD YOLO 及 FMB/MSRS SegFormer 已有现成的系统接入或阶段验收记录。
-- AI 验收通过不自动变成生产目录版本。MMIF-CDDFuse 声明 M3FD/train；MMIF-EMMA 与 Text-IF 的训练来源为 `unknown`，可作独立描述性运行，不能纳入同训练来源公平排名。MMIF-EMMA 的 FMB/MSRS 权重、Text-IF 的其他权重，以及 SegMiF 尚未逐权重完成输入/标签协议和来源验收。
-- **当前生产融合算法目录（生产 DB 复核）：** 仅发布 AdaFusion `a58c25ac839b`、MTFusion `700926174640` 和 Pixel Average `746b876a7c11` 三个版本。三者 `training_provenance.status` 均为 `unknown`，未声明训练数据集；不得据此归入同训练来源公平比较。M3FD YOLO、FMB SegFormer、MSRS SegFormer 仍作为独立下游任务评价器保留，不计入融合模型列表。
+- AI 验收通过不自动变成生产目录版本。MMIF-CDDFuse 声明 M3FD/train；MMIF-EMMA 与 Text-IF 的训练来源为 `unknown`，可在测试协议兼容时参与比较，报告应保留来源未知标记。MMIF-EMMA 的 FMB/MSRS 权重、Text-IF 的其他权重，以及 SegMiF 尚未逐权重完成输入/标签协议和来源验收。
+- **当前生产融合算法目录（生产 DB 复核）：** 仅发布 AdaFusion `a58c25ac839b`、MTFusion `700926174640` 和 Pixel Average `746b876a7c11` 三个版本。AdaFusion 与 MTFusion 权重训练来源未知；Pixel Average 为无参数方法。三者都能按测试协议参与评测和比较，报告分别标注未知来源或无需训练。M3FD YOLO、FMB SegFormer、MSRS SegFormer 仍作为独立下游任务评价器保留，不计入融合模型列表。
 - 其余 AI 导入包和算法源码仅保留在隔离验收或研究资产目录，没有发布到生产融合模型目录。此前对 `10343` 的 SSH 握手错误是早期连接记录；2026-12-13 已通过 `10358` 完成生产数据目录发布和校园隧道验收，详见 [资产目录生产验收](ASSET-CATALOG-ACCEPTANCE.md)。
 
 ## 本地原生算法
@@ -71,7 +71,7 @@
 
 ## 接入验收顺序
 
-1. 固定一个 checkpoint 的 SHA-256，并由用户声明训练集和 split；未知来源保持 `unknown`，不进入严格同训练集比较组。
+1. 固定一个 checkpoint 的 SHA-256，并允许用户声明训练集和 split；未知来源保持 `unknown`。来源信息用于区分训练/测试同源、同数据集不同划分或跨数据集泛化，不作为评测和比较的硬门槛。
 2. AI 解析入口、模型构造、输入通道、归一化、权重键、输出后处理和随机行为，生成统一 `describe()` / `infer(request)` 适配器。
 3. 在隔离容器或服务器 Bubblewrap 中，对冻结的真实测试样本执行完整的已选指标；MMIF-CDDFuse 的首个 M3FD checkpoint 已通过单样本 smoke 与参考实现逐像素核对，但尚未完成全范围复跑或正式发布。
 4. 对原生脚本和适配器使用相同的源图、设备、权重与随机种子做输出核对。仅 smoke 指标成功不足以证明复现忠实。

@@ -26,7 +26,7 @@ Windows PowerShell 从仓库执行：
 ./backend/scripts/start-campus-tunnels.ps1 Stop
 ```
 
-打开 `http://127.0.0.1:18080`，使用已有工作台凭据登录。浏览器由 10358 页面取得短时访问 token，并直接访问 10343/10354 的本地转发端口；认证仍由 Basic 登录保护，token 不进入 query string。远端 Web 只监听回环地址。
+打开 `http://127.0.0.1:18080`，使用已有工作台凭据登录。浏览器由 10358 页面取得短时访问 token，并直接访问 10343/10354 的本地转发端口；认证仍由 Basic 登录保护，token 不进入 query string。远端 Web 只监听回环地址。网页首次访问使用 Basic 登录框；API 的失效 token 返回 JSON 403，不再触发 Basic 登录框，避免跨节点请求错误时重复弹窗。
 
 ## NAS 环境准备
 

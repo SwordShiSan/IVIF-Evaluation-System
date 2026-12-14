@@ -3,7 +3,7 @@
 ## 2026-12-12：Text-IF DeepSeek/LangGraph 真实接入验收
 
 - **真实链路通过：** 在 Stage6 的隔离验证根目录 `deployment/validation/stage2-ai-import-textif-20261212/`，经 DeepSeek `deepseek-flash` 与 LangGraph 一轮解析，生成适配器并在 `cuda:3` 对 TNO `test` 样本 `athena_images--2_men_in_front_of_hou-f92a49cbcd` 实际推理。EN 指标 `1/1 ok`，融合 PNG 为 625,851 字节、SHA-256 `81834f8a90273b451b53de36d62c99d1dde5eb0ed780e9d85ef73caa774469e2`。
-- **模型登记：** 导入 ID `e2e324dc8f8e45fa821b8c4b53f1c397`；模型 ID `eb9d9cab29e81163a48f8983a3cf1beb2dd9da27a9367a5859db3f87789e95d9`；隔离目录算法 `text-if-simple-fusion`、版本 `eb9d9cab29e8`，状态 `PUBLISHED`，登记元数据为 `real-sample-accepted`。主权重 `pretrained_weights/simple_fusion.pth` SHA-256 `bb25aa4b09e3f83a1313091e96816cc9f31d39f3a940ff7a71d71fef71e9d29c`。源码未能证明训练数据，声明保留为 `unknown`，不可据此纳入同训练集公平比较。
+- **模型登记：** 导入 ID `e2e324dc8f8e45fa821b8c4b53f1c397`；模型 ID `eb9d9cab29e81163a48f8983a3cf1beb2dd9da27a9367a5859db3f87789e95d9`；隔离目录算法 `text-if-simple-fusion`、版本 `eb9d9cab29e8`，状态 `PUBLISHED`，登记元数据为 `real-sample-accepted`。主权重 `pretrained_weights/simple_fusion.pth` SHA-256 `bb25aa4b09e3f83a1313091e96816cc9f31d39f3a940ff7a71d71fef71e9d29c`。源码未能证明训练数据，声明保留为 `unknown`；在测试协议兼容时可以比较，报告保留未知来源说明。
 - **来源与复跑材料：** 原始算法包 642,704,264 字节，SHA-256 `310849d323a5cf02f712b2f52dac624ca867d3f72dfc72c733bef55daf2f635f`；将服务器已有 CLIP ViT-B/32 缓存以离线文件方式加入隔离包，缓存 SHA-256 `40d365715913c9da98579312b702a82c18be219cc2a73407c4526f58eba950af`，最终包 SHA-256 `50f715deac6bcca7436ae372611511b2ffe09040bdf2ea8f759933fc5a9e6ac9`。自动报告、manifest、验证记录、逐图与汇总 CSV、融合 PNG 打包保存在本地 [Text-IF 验收证据](../运行产物/阶段8/local-validation/algorithm-intakes/text-if-simple-fusion-20261212/reports/text-if-acceptance-evidence.zip)，SHA-256 `25ca98735e555197c2cedfe28adc01701c7ef07d55959f959675054007c3b7eb`。
 - **发现并修复通用缺陷：** 最初预检没有隔离 TNO 的发布记录；补充测试夹具后发现 AI 导入器建立临时试跑库时漏复制所选动态数据集的发布版本，造成 5 个候选都在真正推理前失败。`ai_import.py` 现按 smoke 所选数据集复制目录行和相关检测/分割模型登记；新增测试证明只复制被选中的数据集版本。服务器 Python 3.10 环境下 `test_ai_phase.py` 的 22 项测试全部通过，本机 `py_compile` 和 `git diff --check` 通过。本机全套测试仍因未安装 SQLAlchemy 无法导入。
 - **有界失败记录：** 第一次执行因隔离测试数据库未带 TNO 发布行，在 API 预检时结束；第二次备注超出 512 字符限制，在 DeepSeek 调用前结束；第三次真实解析生成了 5 个候选，但同一 sandbox 数据集登记缺陷使其均在评测前失败。修复后新作业首轮通过，未再次消耗纠错轮次。临时 API key 文件在作业退出时由 `trap` 删除，结束后检查不存在；密钥内容未输出。
@@ -118,7 +118,7 @@ DeepSeek 导入 smoke 中 5 个范围共 156 条融合/IQA 指标全部为 `ok`�
 
 - 生产浏览器重新执行了 Pixel average + FMB `val` + 自选 `00043/00048` + CPU 的预检。页面明确返回“预检通过”、级联评测、默认权重、19 项指标及清单摘要；本次只验证预检，没有从该页面再次提交。
 - 通过同一冻结配置完成 Pixel average 运行 `f6c72856130b48eba9768a81855baa9e`。运行详情显示 2/2 样本、38 条成功评测项、CPU、级联分割结果；指标汇总各项成功数均为 2/2，无失败。样本集与 AdaFusion 运行 `fbfa2a83ecde46e1a57595a4e9b22204` 一致。
-- 生产比较页同时选择上述 AdaFusion 与 Pixel average 运行，EN 表显示两者同一评测协议组、完整分母 2/2，并生成 FMB `val` 的方法间小提琴图。对历史运行，页面标注训练来源待核实；这次图表和分数排序只说明同测试协议下的描述性结果，不能视为训练条件已匹配的正式公平排名。
+- 生产比较页同时选择上述 AdaFusion 与 Pixel average 运行，EN 表显示两者同一评测协议组、完整分母 2/2，并生成 FMB `val` 的方法间小提琴图。训练来源是结果说明字段，不要求所有方法训练集相同；页面保留未知来源提示，排名范围由相同测试协议和完整分母确定。
 - 选择 AdaFusion 为 Ours 后，生产 DeepSeek 多运行分析成功并保存为 `9ffa69cd19ec838418c50397212026d8ea1c6bbed538fa2529c1a07689eac2fe`。报告包含“结论、取舍、限制”和逐条证据索引；明确指出训练来源未知、存在潜在重叠及样本量仅 2 的限制，不把差异称为统计显著或正式排名。页面提供该报告的 JSON 与离线 HTML 下载入口。
 - 先前单次预检的浏览器加载停留问题已复测消除：相同选择现在由真实浏览器返回成功预检，另一次已认证 API 预检返回 HTTP 200（约 4.66 秒）。未观察到服务器服务异常；不再将其记录为待解决的接口故障。
 
@@ -129,7 +129,7 @@ DeepSeek 导入 smoke 中 5 个范围共 156 条融合/IQA 指标全部为 `ok`�
 - **固定运行依赖：** 服务器 Python `3.10.15`、Torch `2.7.1+cu126`，`langgraph==1.2.25`、`langchain-openai==1.6.7`、`langchain-core==1.7.7`、`openai==3.65.0`、`httpx==0.29.0`。依赖先经过 pip dry-run，输出仅新增 agent 栈，没有替换 Torch/CUDA 包；随后安装到既有项目 venv。`requirements-core.txt` 与 `requirements-agent.lock.txt` 分开，`requirements-inference.txt` 只引入 core 和模型指标依赖，LangGraph 不进入 Docker 推理镜像。源码读取不启用 LangSmith tracing，DeepSeek 客户端从密钥文件构造、默认不继承环境代理，仅接受显式 `IVIF_DEEPSEEK_PROXY`。
 - **图边界和诊断：** 图由源码检查、`ToolNode`、调用限额路由及 JSON 结构化收尾组成。工具仅能列文件、列符号、读文件和搜索源码；单次最多 8 轮、20 次工具调用、读取 260,000 字符。重复请求被去重，代码内容脱敏，finalizer 对格式错误最多重试一次。API/认证/网络异常原样冒泡，不被重标为 JSON 错误，也不消耗剩余适配器修复轮次。每次导入持久化图轮数、工具调用数、读取量和工具名 trace。
 - **真实 AdaFusion 链路：** 隔离状态 `/var/tmp/ivif-ai-import-harness-20261208/state-langgraph-adafusion-2026-12-08`，模型目录 `/nas/lailihao103/projects/IVIF-Evaluation-System-Stage6/deployment/validation/model-roots/langgraph-adafusion-2026-12-08`，CUDA `cuda:3`，seed `12345`，训练来源按已有声明为 DDL-12 `train`。DeepSeek 真实导入 ID `032550eab564465d97330b0264be788d`，一轮通过，隔离模型 ID `bbbb9bb981dcd06cc6916fc2db808d6ec49fa2c539d3cebe3b602eb2cfe09fbd`。图共 8 轮、17 次只读工具调用、读取 52,041 字符。M3FD val `00048/00736` 的 36 条融合/IQA smoke 记录全部 `ok`；正式隔离评测 40/40 条记录成功，其中 36 条融合/IQA、检测任务的 `map50=0.995`、`map50_95=0.7853636364`，11 个真值框、13 个预测。两张生成融合图与原生 `test.py` 参考输出逐像素一致（2/2）。
-- **真实 ReCoNet 泛化链路：** 独立状态 `/var/tmp/ivif-ai-import-harness-20261208/state-langgraph-reconet-2026-12-08-r2`、独立模型目录、同一 DeepSeek/LangGraph 工厂。M3FD val `00048`、`cuda:3`、单项 EN smoke，一轮通过；隔离模型 ID `4080ef588a064ab7eed2c5036929f49540c88fbfd53a9a5b50ec6653a5fe7752`。图共 8 轮、13 次工具调用、读取 14,678 字符；未声明训练来源，系统将其保留为 `unknown`，不据此做公平比较结论。
+- **真实 ReCoNet 泛化链路：** 独立状态 `/var/tmp/ivif-ai-import-harness-20261208/state-langgraph-reconet-2026-12-08-r2`、独立模型目录、同一 DeepSeek/LangGraph 工厂。M3FD val `00048`、`cuda:3`、单项 EN smoke，一轮通过；隔离模型 ID `4080ef588a064ab7eed2c5036929f49540c88fbfd53a9a5b50ec6653a5fe7752`。图共 8 轮、13 次工具调用、读取 14,678 字符；未声明训练来源，系统将其保留为 `unknown`，参与比较时按相同测试协议分组并在报告标记未知来源。
 - **回归结果：** 候选服务器运行 `compileall` 及后端完整 `unittest`，123 项通过；新增 9 项 LangGraph 专项测试覆盖图路由、重复调用、工具上限、源读取预算、凭据脱敏、隐私追踪拒绝、JSON修复、provider错误分类和 DeepSeek 客户端代理/endpoint配置。本机 Node `v22.18.0`、npm `10.9.3` 执行 `npm ci --no-audit --no-fund` 后，Vue/TypeScript 生产构建通过。
 - **隔离边界：** AdaFusion/ReCoNet 的测试模型登记、数据库、输出图像和报告均位于隔离目录；未登记入生产模型表，也未写生产运行数据库。首次 AdaFusion 预检因脚本进程未继承 `IVIF_AI_SANDBOX=bwrap` 而停止，没有发起模型推理；确认 `/usr/bin/bwrap` 可用后显式补齐 `IVIF_RUNNER_MODE=trusted-local` 和 `IVIF_AI_SANDBOX=bwrap`，仅重跑该环境缺项对应的验收，最终通过。生产部署验收在下一条更新中记录。
 
@@ -145,7 +145,7 @@ DeepSeek 导入 smoke 中 5 个范围共 156 条融合/IQA 指标全部为 `ok`�
 
 用户确认按当前验收范围将第一阶段标记完成并归档：AI 算法导入、隔离候选验收与纠错、结构化训练来源、单/多模型分析、Ours 选择、few-shot 示例以及代表性真实样本验收均纳入本阶段。MTFusion 专项和聊天式评测不纳入本阶段完成结论。
 
-以下内容保留为后续验收/开发事项，不影响本阶段归档，也不标记为已经完成：浏览器 ZIP 上传到成功登记的独立端到端试验；多个候选权重时 best/latest 选择规则的独立测试；部署后新队列作业由常驻 worker 处理的实测；聊天式自然语言编排；MTFusion 的 SAM/检测/分割专项验收。当前训练来源未知的历史运行仍只作描述性比较，不能作为公平对比证据。
+以下内容保留为后续验收/开发事项，不影响本阶段归档，也不标记为已经完成：浏览器 ZIP 上传到成功登记的独立端到端试验；多个候选权重时 best/latest 选择规则的独立测试；部署后新队列作业由常驻 worker 处理的实测；聊天式自然语言编排；MTFusion 的 SAM/检测/分割专项验收。2026-12-14 起，比较不再按训练集是否相同过滤；训练来源未知的历史运行可参与测试协议兼容的比较，并继续标记为未知。
 
 ### 2026-12-14 范围澄清
 

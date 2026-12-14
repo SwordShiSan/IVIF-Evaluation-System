@@ -117,8 +117,18 @@ class FleetTokenTests(unittest.TestCase):
                 client = create_service().test_client()
                 unauthorized = client.get("/api/metrics", headers={"Origin": "http://127.0.0.1:18080"})
                 self.assertEqual(unauthorized.status_code, 401)
+                self.assertNotIn("WWW-Authenticate", unauthorized.headers)
                 self.assertEqual(unauthorized.headers["Access-Control-Allow-Origin"], "http://127.0.0.1:18080")
+                page_unauthorized = client.get("/new")
+                self.assertEqual(page_unauthorized.status_code, 401)
+                self.assertIn("WWW-Authenticate", page_unauthorized.headers)
                 basic = "Basic " + base64.b64encode(b"demo:secret").decode("ascii")
+                preflight = client.options("/api/devices", headers={
+                    "Origin": "http://127.0.0.1:18080", "Access-Control-Request-Method": "GET",
+                    "Access-Control-Request-Headers": "authorization",
+                })
+                self.assertEqual(preflight.status_code, 204)
+                self.assertEqual(preflight.headers["Access-Control-Allow-Origin"], "http://127.0.0.1:18080")
                 config = client.get("/api/fleet/config", headers={
                     "Authorization": basic, "Origin": "http://127.0.0.1:18080",
                 })
@@ -127,6 +137,11 @@ class FleetTokenTests(unittest.TestCase):
                 token = next(node["token"] for node in config.json["nodes"] if node["id"] == node_id)
                 bearer = {"Authorization": "Bearer " + token, "Origin": "http://127.0.0.1:18080"}
                 self.assertEqual(client.get("/api/metrics", headers=bearer).status_code, 200)
+                invalid_bearer = client.get("/api/metrics", headers={
+                    "Authorization": "Bearer expired.invalid", "Origin": "http://127.0.0.1:18080",
+                })
+                self.assertEqual(invalid_bearer.status_code, 403)
+                self.assertNotIn("WWW-Authenticate", invalid_bearer.headers)
                 blocked = client.get("/api/metrics", headers={
                     "Authorization": "Bearer " + token, "Origin": "http://evil.example",
                 })

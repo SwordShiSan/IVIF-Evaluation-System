@@ -16,7 +16,7 @@ from evaluation.ai_import import (
 from evaluation.deepseek import chat as deepseek_chat
 from evaluation.run_inputs import RunInputError, Settings
 from evaluation.run_inputs import directory_digest, file_digest
-from evaluation.training import comparison_training_signature, training_declaration, training_facts
+from evaluation.training import comparison_training_signature, training_declaration, training_facts, with_configured_training
 from evaluation.worker import _model_outputs
 
 
@@ -406,7 +406,7 @@ class AiPhaseTests(TestCase):
             self.assertIn("nested/router.py:2", "\n".join(result))
 
     @patch("evaluation.ai_jobs.load_manifest")
-    def test_unknown_training_provenance_allows_single_import_but_blocks_comparison(self, load_manifest):
+    def test_unknown_training_provenance_allows_import_and_comparison(self, load_manifest):
         from evaluation.ai_jobs import import_payload
 
         load_manifest.return_value = {"protocol": {"allowed_metrics": ["fusion"]}}
@@ -419,19 +419,68 @@ class AiPhaseTests(TestCase):
         self.assertEqual(result["training"]["status"], "unknown")
         snapshot = {"dataset_id": "m3fd", "scope": "val", "model": {"training": result["training"]}}
         self.assertEqual(training_facts(snapshot)["fusion"]["relation"], "unknown")
-        with self.assertRaisesRegex(RunInputError, "训练来源待核实"):
-            comparison_training_signature(snapshot, False)
+        self.assertEqual(training_facts(snapshot)["fusion"]["category"], "unknown")
+        self.assertEqual(comparison_training_signature(snapshot, False)[0][0], "unknown")
 
     def test_training_source_follows_frozen_weight(self):
         declaration = training_declaration({"status": "declared", "datasets": [
             {"dataset_id": "fmb", "split": "train"}]}, "abc")
         run = {"dataset_id": "fmb", "scope": "val", "model": {"training": declaration}}
         self.assertEqual(training_facts(run)["fusion"]["relation"], "same_domain")
+        self.assertEqual(training_facts(run)["fusion"]["category"], "same_dataset_different_split")
         self.assertEqual(training_facts(run)["fusion"]["weight_sha256"], "abc")
         self.assertEqual(training_facts(run | {"condition": "blur"})["fusion"]["relation"],
                          "same_source_degradation")
-        with self.assertRaises(RunInputError):
-            comparison_training_signature(run | {"scope": "train"}, False)
+        same_split = training_facts(run | {"scope": "train"})["fusion"]
+        self.assertEqual(same_split["category"], "same_dataset_same_split")
+        self.assertTrue(same_split["possible_overlap"])
+
+    def test_cross_dataset_generalization_and_pixel_average_are_descriptive(self):
+        cross_dataset = {"dataset_id": "m3fd", "scope": "test", "model": {
+            "training": {"status": "declared", "datasets": [{"dataset_id": "fmb", "split": "train"}]}}}
+        self.assertEqual(training_facts(cross_dataset)["fusion"]["category"],
+                         "different_dataset_generalization")
+        pixel = {"dataset_id": "m3fd", "scope": "test", "model": {
+            "package": "pixel_average", "weight_sha256": None}}
+        self.assertEqual(training_facts(pixel)["fusion"]["category"], "untrained")
+
+    def test_comparison_ranks_unknown_and_cross_dataset_training_by_test_protocol(self):
+        from evaluation.comparison import compare
+
+        class FakeReview:
+            def __init__(self, identifier, score, training):
+                self.info = {"id": identifier, "source": "main", "status": "SUCCEEDED",
+                             "model_name": identifier, "dataset_id": "m3fd", "scope": "val",
+                             "condition": None, "task_protocol": None}
+                self.snapshot = {"protocol_version": 3, "dataset_id": "m3fd", "dataset_version": "v1",
+                                 "manifest_sha256": "a" * 64, "scope": "val", "condition": None,
+                                 "samples": [{"sample_key": "00048"}],
+                                 "metrics": [{"id": "en"}], "metric_runtime": {"numpy": "2.0"},
+                                 "model": {"name": identifier, "training": training}}
+                self._row = {"metric": "en", "condition": "", "device": "cpu", "mean": score,
+                             "planned_count": 1, "finite_count": 1, "success_count": 1,
+                             "failed_count": 0, "undefined_count": 0, "infinite_count": 0}
+
+            def summary(self):
+                return {"rows": [self._row], "tasks": {}}
+
+        unknown = {"status": "unknown", "datasets": []}
+        cross = {"status": "declared", "datasets": [{"dataset_id": "fmb", "split": "train"}]}
+        result = compare([FakeReview("unknown", 5.0, unknown), FakeReview("generalization", 6.0, cross)],
+                         "en", "", strict_training=True)
+        self.assertEqual([item["rank"] for item in result["runs"]], [2, 1])
+        self.assertEqual(len({item["group"] for item in result["runs"]}), 1)
+        self.assertEqual(result["runs"][0]["training"]["fusion"]["category"], "unknown")
+        self.assertEqual(result["runs"][1]["training"]["fusion"]["category"],
+                         "different_dataset_generalization")
+
+    def test_model_catalog_marks_unknown_checkpoints_and_pixel_average_without_gating(self):
+        checkpoint = with_configured_training({"name": "AdaFusion", "package": "adafusion",
+                                               "weight_sha256": "abc", "code_sha256": "def"})
+        self.assertEqual(checkpoint["training"]["status"], "unknown")
+        pixel = with_configured_training({"name": "Pixel average", "package": "pixel_average",
+                                          "weight_sha256": None, "code_sha256": "ghi"})
+        self.assertEqual(pixel["training"]["status"], "untrained")
 
     def test_link_and_traversal_are_rejected_in_archives(self):
         with TemporaryDirectory() as folder:

@@ -45,11 +45,19 @@ def create_service():
             digest = hashlib.sha256(auth.password.encode("utf-8")).hexdigest()
             if hmac.compare_digest(expected, digest):
                 return None
-        if auth and auth.type == "bearer" and verify_node_token(
-                auth.token, NODE_ID, origin):
-            return None
-        return Response("Authentication required.\n", 401,
-                        {"WWW-Authenticate": 'Basic realm="IVIF Workbench"', "Cache-Control": "no-store"})
+        if auth and auth.type == "bearer":
+            if verify_node_token(auth.token, NODE_ID, origin):
+                return None
+            # A rejected fetch token must not trigger the browser's native
+            # Basic Auth dialog. The UI can refresh its short-lived token.
+            return Response('{"error":"Node access token expired or invalid"}\n', 403,
+                            {"Content-Type": "application/json", "Cache-Control": "no-store"})
+        headers = {"Cache-Control": "no-store"}
+        if not request.path.startswith("/api/"):
+            headers["WWW-Authenticate"] = 'Basic realm="IVIF Workbench"'
+        return Response('{"error":"Authentication required"}\n' if request.path.startswith("/api/")
+                        else "Authentication required.\n", 401, headers |
+                        ({"Content-Type": "application/json"} if request.path.startswith("/api/") else {}))
 
     @app.after_request
     def cors(response):

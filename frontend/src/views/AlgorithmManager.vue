@@ -45,7 +45,7 @@ async function setStatus(row: Algorithm) {
 function trainingText(row: Algorithm) {
   const training = row.training
   if (training?.status === 'untrained') return '无需训练'
-  if (!training?.datasets?.length) return '训练来源待补'
+  if (!training?.datasets?.length) return '来源未知（可照常评测和比较）'
   return training.datasets.map(item => `${item.dataset_id}${item.split ? ` · ${item.split}` : ''}`).join('、')
 }
 
@@ -54,7 +54,7 @@ onMounted(load)
 
 <template>
   <div class="page-heading">
-    <div><h1>算法管理</h1><p>管理已登记的算法版本、能力声明和训练来源。只有已发布版本可用于新评测。</p></div>
+    <div><h1>算法管理</h1><p>管理已登记的算法版本、能力声明和训练来源说明。只有已发布版本可用于新评测。</p></div>
     <div class="toolbar">
       <button class="button outline" :disabled="loading" @click="load"><RefreshCw :size="16"/> 刷新</button>
       <RouterLink class="button solid" to="/algorithms/import"><Upload :size="16"/> 导入算法</RouterLink>
@@ -75,7 +75,7 @@ onMounted(load)
     <p v-else-if="!visibleRows.length" class="empty-state">没有符合条件的版本。可从算法导入开始。</p>
     <div v-else class="table-scroll">
       <table>
-        <thead><tr><th>算法 / 版本</th><th>输出能力</th><th>训练来源</th><th>状态</th><th>操作</th></tr></thead>
+      <thead><tr><th>算法 / 版本</th><th>输出能力</th><th>训练来源（说明）</th><th>状态</th><th>操作</th></tr></thead>
         <tbody>
           <tr v-for="row in visibleRows" :key="row.model_id">
             <td class="wrap-cell"><strong>{{ row.name }}</strong><small>{{ row.algorithm_id }} · {{ row.version }}</small><small class="digest">{{ row.model_id }}</small></td>
@@ -94,7 +94,7 @@ onMounted(load)
 
   <section class="card spaced manager-note">
     <strong>导入新算法</strong>
-    <p>打开导入向导后，选择 ZIP 或服务器暂存目录，声明权重训练来源，并用真实样本完成脚本验收。验收成功后会自动登记为可发布版本。</p>
+    <p>打开导入向导后，选择 ZIP 或服务器暂存目录，尽量说明权重训练来源，并用真实样本完成脚本验收。来源未知不影响评测和比较，系统会在结果中如实标注。</p>
     <RouterLink class="button text-button" to="/algorithms/import">前往导入向导 <ArrowUpRight :size="15"/></RouterLink>
   </section>
 </template>

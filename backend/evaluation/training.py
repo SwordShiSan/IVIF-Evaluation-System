@@ -15,6 +15,18 @@ def with_configured_training(package):
         key = package.get("weight_sha256") or package["code_sha256"]
         if key in declarations:
             return package | {"training": training_declaration(declarations[key], package.get("weight_sha256"))}
+    if not package.get("training"):
+        package_id = package.get("package")
+        if isinstance(package_id, dict):
+            package_id = package_id.get("package")
+        if package_id == "pixel_average" and not package.get("weight_sha256"):
+            declaration = {"schema_version": 1, "status": "untrained", "weight_sha256": None,
+                           "source": "system", "datasets": []}
+        else:
+            declaration = {"schema_version": 1, "status": "unknown",
+                           "weight_sha256": package.get("weight_sha256"),
+                           "source": "system", "datasets": []}
+        return package | {"training": declaration}
     return package
 
 
@@ -45,24 +57,59 @@ def training_declaration(value, digest):
 
 
 def training_facts(snapshot):
+    labels = {
+        "untrained": "无需训练",
+        "unknown": "训练来源未知",
+        "same_dataset_same_split": "训练集与测试集划分相同，可能有数据重叠",
+        "same_dataset_split_unknown": "训练与测试来自同一数据集，划分待确认",
+        "same_dataset_different_split": "同一数据集的不同划分",
+        "different_dataset_generalization": "跨数据集泛化评测",
+        "related_dataset_generalization": "相关数据集泛化评测",
+    }
+
     def fact(model):
         declaration = model.get("training") or {"status": "unknown", "datasets": []}
+        package = model.get("package")
+        package_id = package.get("package") if isinstance(package, dict) else package
+        if (declaration["status"] == "unknown" and not model.get("weight_sha256")
+                and package_id == "pixel_average"):
+            # Pixel average is a deterministic, parameter-free baseline. This
+            # records a system fact rather than guessing training provenance.
+            declaration = {"schema_version": 1, "status": "untrained", "weight_sha256": None,
+                           "source": "system", "datasets": []}
         rows = declaration["datasets"]
         dataset = snapshot["dataset_id"]
         same = [row for row in rows if row["dataset_id"] == dataset]
-        if any(not row.get("split") or row["split"] == snapshot["scope"] for row in same):
+        if declaration["status"] == "untrained":
+            category = "untrained"
+            relation = "untrained"
+        elif declaration["status"] != "declared":
+            category = "unknown"
+            relation = "unknown"
+        elif any(row.get("split") == snapshot["scope"] for row in same):
+            category = "same_dataset_same_split"
             relation = "possible_overlap"
-        elif same and snapshot.get("condition"):
-            relation = "same_source_degradation"
         elif same:
-            relation = "same_domain"
+            known_splits = [row.get("split") for row in same]
+            if any(split is None for split in known_splits):
+                category = "same_dataset_split_unknown"
+                relation = "same_domain"
+            else:
+                category = "same_dataset_different_split"
+                relation = "same_source_degradation" if snapshot.get("condition") else "same_domain"
         elif any(row.get("parent_dataset") == dataset for row in rows):
+            category = "related_dataset_generalization"
             relation = "related_source"
         elif rows:
+            category = "different_dataset_generalization"
             relation = "different_declared_dataset"
         else:
-            relation = declaration["status"]
-        return declaration | {"relation": relation}
+            category = "unknown"
+            relation = "unknown"
+        return declaration | {"relation": relation, "category": category,
+                              "category_label": labels[category],
+                              "possible_overlap": category in {
+                                  "same_dataset_same_split", "same_dataset_split_unknown"}}
 
     downstream = snapshot.get("downstream")
     return {"fusion": fact(snapshot["model"]),
@@ -70,10 +117,9 @@ def training_facts(snapshot):
 
 
 def comparison_training_signature(snapshot, task):
+    """Return provenance labels for reports; provenance never gates comparison."""
     facts = training_facts(snapshot)
     entries = [facts["fusion"]]
     if task and facts["downstream"]:
         entries.append(facts["downstream"])
-    if any(item["relation"] in {"unknown", "possible_overlap"} for item in entries):
-        raise RunInputError("训练来源待核实或训练与评测范围可能重叠")
-    return [(item["status"], item["datasets"]) for item in entries]
+    return [(item["category"], item["status"], item["datasets"]) for item in entries]

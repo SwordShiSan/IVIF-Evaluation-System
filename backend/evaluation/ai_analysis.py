@@ -9,7 +9,7 @@ from .review import Review
 from .run_inputs import RunInputError
 from .training import training_facts
 
-PROMPT_VERSION = "report-1"
+PROMPT_VERSION = "report-2"
 
 
 def build_facts(settings, history, payload):
@@ -48,7 +48,7 @@ def build_facts(settings, history, payload):
                 confusion=task.get("confusion_matrix"))
     if len(refs) > 1:
         for metric, condition in sorted(pairs, key=lambda pair: (bool(pair[1]), pair[0], pair[1] or "")):
-            rows = compare(reviews, metric, condition, strict_training=True)["runs"]
+            rows = compare(reviews, metric, condition)["runs"]
             fraction_metric = METRICS[metric].family in TASK_FAMILIES
             reference = next((row for row in rows if ours == {
                 "id": row["id"], "source": row["source"]}), None)
@@ -90,7 +90,9 @@ def analyze(facts):
         "你是红外与可见光融合评测助手。只根据给定事实进行中文分析。"
         "每条结论附证据 ID。表格展示原数值，文字结论只解释方向、取舍与限制，"
         "禁止写具体数字，禁止把描述性差值写成正式排名、统计显著或视觉因果。"
-        "同域、不同声明数据集、退化同源和下游监督分别解释。"
+        "训练来源只作解释信息，不得因为未知、不同数据集或同源而拒绝指标协议兼容的数值比较。"
+        "区分同一训练/测试划分（提示可能重叠）、同数据集不同划分、跨数据集泛化、相关数据集泛化、无需训练和来源未知。"
+        "对 Ours 与基线给出描述性差值，并说明训练来源类别，不将差值解释成因果。"
         '返回 json，格式 {"findings":[{"claim":"结论","evidence_ids":["e1"]}],'
         '"tradeoffs":[{"claim":"取舍","evidence_ids":["e2"]}],'
         '"limitations":[{"claim":"限制","evidence_ids":["e1"]}]}。'

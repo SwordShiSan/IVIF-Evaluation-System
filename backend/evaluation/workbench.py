@@ -460,11 +460,12 @@ def workbench_blueprint(settings, history, store):
         if len(set(pairs)) != len(pairs):
             raise ValueError("比较运行不能重复")
         reviews = [review(run_id, source) for run_id, source in pairs]
-        strict_training = data.get("strict_training", any(
-            active.snapshot["model"].get("training") for active in reviews))
-        if not isinstance(strict_training, bool):
+        strict_training = data.get("strict_training")
+        if strict_training is not None and not isinstance(strict_training, bool):
             raise ValueError("strict_training must be a boolean")
-        return jsonify(compare(reviews, metric, condition, strict_training=strict_training))
+        # Legacy clients may still send strict_training. Provenance is now
+        # reported as context and does not gate protocol-compatible comparisons.
+        return jsonify(compare(reviews, metric, condition))
 
     @routes.get("/assets/<path:filename>")
     def frontend_asset(filename):

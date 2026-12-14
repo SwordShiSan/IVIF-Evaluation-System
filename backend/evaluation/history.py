@@ -93,8 +93,9 @@ class RunHistory:
         return records[offset:offset + limit], len(records) > offset + limit
 
     def model_packages(self):
+        from .training import with_configured_training
         with self.store.engine.connect() as connection:
-            return [dict(model_id=row.id, **row.package)
+            return [dict(model_id=row.id, **with_configured_training(row.package))
                     for row in connection.execute(select(models))]
 
 

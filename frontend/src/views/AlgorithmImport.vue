@@ -8,7 +8,7 @@ const archive = ref<File>()
 const folder = ref('')
 const weight = ref('')
 const notes = ref('')
-const trainingStatus = ref<'declared' | 'unknown'>('declared')
+const trainingStatus = ref<'declared' | 'unknown'>('unknown')
 const training = ref([{ dataset_id: '', split: 'train', task: '' }])
 const smoke = ref(['m3fd'])
 const device = ref('cpu')
@@ -81,10 +81,11 @@ async function submit(retry: boolean) {
     <label>源码与权重<select v-model="source"><option value="archive">上传 ZIP</option><option value="folder">服务器算法目录</option></select></label>
     <label v-if="source === 'archive'">项目文件<input type="file" accept=".zip" @change="file"></label>
     <label v-else>算法目录中的相对路径<input v-model.trim="folder" required></label>
-    <fieldset><legend>推理权重的训练来源</legend>
-      <label><input v-model="trainingStatus" type="radio" value="declared"> 已知训练数据集</label>
-      <label><input v-model="trainingStatus" type="radio" value="unknown"> 暂时未知</label>
-      <p v-if="trainingStatus === 'unknown'" class="muted">可以单独试跑和评测；训练来源补齐前，不纳入公平横向比较。</p>
+    <fieldset><legend>训练来源（可选）</legend>
+      <p class="muted">训练集不限制评测范围。填写后用于标记同数据集测试或跨数据集泛化，未知时也能正常评测和对比。</p>
+      <label><input v-model="trainingStatus" type="radio" value="declared"> 我知道训练数据集</label>
+      <label><input v-model="trainingStatus" type="radio" value="unknown"> 暂不填写</label>
+      <p v-if="trainingStatus === 'unknown'" class="muted">仍可正常评测和比较；结果会标注训练来源未知，便于解释泛化范围。</p>
       <template v-if="trainingStatus === 'declared'">
         <div v-for="(row, index) in training" :key="index" class="inline-tags">
           <label>数据集 ID<input v-model.trim="row.dataset_id" required placeholder="例如 ddl-12"></label>
