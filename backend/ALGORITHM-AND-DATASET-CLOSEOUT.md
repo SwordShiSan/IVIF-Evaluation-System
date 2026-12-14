@@ -22,7 +22,7 @@
 | DecompositionForFusion | 纯融合；来源未知 | 已发布；此前真实样本 AI 导入 smoke 记录见[资产目录验收](ASSET-CATALOG-ACCEPTANCE.md)。 |
 | DFPIR | DDL-12 可选可见光预增强；来源未知 | 已作为独立预处理器发布；仅对其声明的 12 个可见光退化条件开放，须与融合模型一起选择。红外专属退化会被预检拒绝。 |
 | SeAFusion-FMB / SeAFusion-MSRS | 纯融合；分别声明 FMB / MSRS | 已发布；两种 checkpoint 均有既有生产真实样本 smoke。 |
-| SHIP-M3FD / SHIP-FMB / SHIP-MSRS | 纯融合；分别声明 M3FD / FMB / MSRS | 已发布。FMB/MSRS 的官方 CDC 临时张量设备修复已纳入适配器；正式版本分别通过真实 test smoke。 |
+| SHIP-M3FD / SHIP-FMB / SHIP-MSRS | 纯融合；分别声明 M3FD / FMB / MSRS | 已发布。三个正式版本均通过真实 test smoke；M3FD 生产运行见下表，FMB/MSRS 的官方 CDC 临时张量设备修复已纳入适配器。 |
 | CDDFuse-M3FD / CDDFuse-FMB / CDDFuse-MSRS | 纯融合；各 checkpoint 绑定对应数据集 | 三种 checkpoint 均已发布且有此前真实 smoke。与正式包代码/权重摘要完全相同的 AI 导入重复版本已退役，避免选择器重复。 |
 | MMIF-EMMA | 纯融合；泛化性 | 已发布；FMB test 真实 smoke 成功。 |
 | ReCoNet | 纯融合；泛化性 | 已发布；FMB 真实样本 smoke 记录见[资产目录验收](ASSET-CATALOG-ACCEPTANCE.md)。 |
@@ -66,13 +66,14 @@ KAIST 仅提供约 36 GB 的全量包，依照“不下载几十 GB 包”的要
 | MMIF-EMMA + FMB test `00043` | `e54e35f5074c4afea4851d75fcba6d7d`；10358 `cuda:1` | 18/18 融合/IQA 成功；训练定位为泛化。 |
 | SHIP-FMB + FMB test `00043` | `cc06996176d149a59632c2475cb7aff0`；10358 `cuda:1` | 正式发布版本 18/18 成功。 |
 | SHIP-MSRS + MSRS test `00004N` | `513afff9932b4a82a65b61a130790c73`；10358 `cuda:1` | 正式发布版本 18/18 成功。 |
+| SHIP-M3FD + M3FD test `00048` | `c17992b7151f472a95b0d7fb833fa347`；10358 `cuda:0` | 正式发布版本成功；20/20 项（18 融合/IQA + 2 检测）成功，10 个真值框、14 个预测框；mAP@0.50 `0.995`，mAP@0.50:0.95 `0.8006049784`。 |
 | Pixel average → 默认 FMB SegFormer，FMB test `00043` | `2dcacfd5cab247b5808eb6ed9cb8d42b`；10358 `cuda:1` | 18 项融合/IQA + mIoU 成功；480,000 有效像素，mIoU `0.4989954804`。 |
 
 检测与分割导出包已保存于 NAS `deployment/runtime/closeout-audit/`。M3FD 检测包包含逐图 CSV、类别/AP/匹配表、真值和预测框 JSON、检测叠加图、HTML 报告及证据索引。FMB 分割包包含逐图/逐类 CSV、混淆矩阵、类别 ID 掩码、彩色预测和真值图、分割叠加图、HTML 报告及证据索引。对应 API 导出内容逐项实查通过。
 
 ## FLC-Rural 全量 CPU 与设备差异
 
-FLC-Rural 全量任务：run `acbdf5ed694a4664b339948a01220916`，Pixel average，test 4,173 张，10354 CPU，冻结数据清单 SHA-256 `84c0127d86a007932b2d4559010e31e4523ddc3dc4caab336d43a4beb7c47b82`，请求 18 项融合/IQA（理论结果行 75,114）。2026-12-15 03:31（Asia/Shanghai）观察时，4,173 张融合图均已生成，指标处于第 13/21 阶段（Qabf），状态为 `RUNNING`、无失败记录；融合阶段吞吐约 3.1 张/秒。需等所有指标完成后回填各指标成功/失败分母、总耗时和结果摘要。样本文件和运行目录位于 NAS，不在系统盘。
+FLC-Rural 全量任务：run `acbdf5ed694a4664b339948a01220916`，Pixel average，test 4,173 张，10354 CPU，冻结数据清单 SHA-256 `84c0127d86a007932b2d4559010e31e4523ddc3dc4caab336d43a4beb7c47b82`，请求 18 项融合/IQA（理论结果行 75,114）。2026-12-15 03:54（Asia/Shanghai）观察时，4,173 张融合图均已生成，指标处于第 15/21 阶段（NIQE），状态为 `RUNNING`、无失败记录；融合阶段吞吐约 3.1 张/秒。需等所有指标完成后回填各指标成功/失败分母、总耗时和结果摘要。样本文件和运行目录位于 NAS，不在系统盘。
 
 同一冻结样本 `flc-rural/.../test/s15_000001` 在 10343 分别用 `cuda:0` 与 CPU 实跑 18 项：GPU run `0739325c951748e7a3eb0e0496191aff`，CPU run `8339302a201d46128efcc7ffdadf17fc`。两份 RGB 融合 PNG SHA-256 均为 `b9662da78bdc9850a4a2cf634e448dbe9f2dee20d159312ebd6a2d675b686c62`；18 项均成功，传统融合指标差值为 0，深度 IQA 最大绝对差 `0.00362396240234375`（MUSIQ）。这是单样本同图设备比较，不代表所有硬件型号差异上界。
 

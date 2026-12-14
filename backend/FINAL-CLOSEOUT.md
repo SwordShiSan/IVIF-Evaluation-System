@@ -17,12 +17,13 @@
 - DFPIR → Pixel average 在 DDL-12 `llsn/010167`：run `ffc52d10119f430485938592be905e90`，6 项 IQA 成功，增强可见光及融合图均有产物。
 - Text-IF FMB val `00043`：run `8a1451334b774245b4228aa5fcc3cb36`，18/18 成功；MMIF-EMMA FMB test `00043`：run `e54e35f5074c4afea4851d75fcba6d7d`，18/18 成功。
 - SHIP-FMB、SHIP-MSRS 正式模型版本分别在 test 样本运行：`cc06996176d149a59632c2475cb7aff0`、`513afff9932b4a82a65b61a130790c73`，均 18/18 成功。
+- SHIP-M3FD 正式模型版本在 M3FD test `00048`：run `c17992b7151f472a95b0d7fb833fa347`，10358 `cuda:0`，20/20 成功（含默认 YOLO 检测），10 个真值框、14 个预测框。
 - 默认 SegFormer 的 FMB test `00043`：run `2dcacfd5cab247b5808eb6ed9cb8d42b`，18 项融合/IQA 和分割 mIoU 成功，480,000 个有效像素。M3FD 检测和 FMB 分割 ZIP 导出已实查，含任务 CSV、预测文件、彩色掩码/叠加图、离线报告和摘要清单。
 - FLC-Rural 同一样本 CPU/GPU 对照：runs `0739325c951748e7a3eb0e0496191aff` / `8339302a201d46128efcc7ffdadf17fc`，两者融合 PNG SHA-256 相同，18 项均成功，最大绝对差 `0.00362396240234375`。
 
 ### FLC-Rural test 全量进度
 
-全量 run `acbdf5ed694a4664b339948a01220916` 在 10354 CPU 上运行，计划 4,173 个测试样本、18 项融合/IQA（75,114 条逐图结果）。2026-12-15 03:31（Asia/Shanghai）观察时 4,173 张融合图已生成，指标计算到第 13/21 阶段（Qabf），状态为 `RUNNING`、无失败记录；融合阶段吞吐约 3.1 张/秒。各指标成功/失败数、全流程耗时和汇总分数尚未确认。待 worker 到达终态后，应更新[算法与数据集收尾验收](ALGORITHM-AND-DATASET-CLOSEOUT.md)和本节；不得提前称为全量完成。
+全量 run `acbdf5ed694a4664b339948a01220916` 在 10354 CPU 上运行，计划 4,173 个测试样本、18 项融合/IQA（75,114 条逐图结果）。2026-12-15 03:54（Asia/Shanghai）观察时 4,173 张融合图已生成，指标计算到第 15/21 阶段（NIQE），状态为 `RUNNING`、无失败记录；融合阶段吞吐约 3.1 张/秒。各指标成功/失败数、全流程耗时和汇总分数尚未确认。待 worker 到达终态后，应更新[算法与数据集收尾验收](ALGORITHM-AND-DATASET-CLOSEOUT.md)和本节；不得提前称为全量完成。
 
 ## 三节点与登录修复
 

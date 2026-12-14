@@ -41,7 +41,7 @@
 | MMIF-EMMA、ReCoNet | 泛化性 | 纯融合，训练来源不限制跨数据集评测 |
 | Text-IF | EMS | 纯融合，记录样本条件提示 |
 | CDDFuse | M3FD/FMB/MSRS 权重分别绑定对应来源 | 纯融合 |
-| SeAFusion、SHIP | FMB/MSRS/M3FD 权重按实际变体声明 | 纯融合，纯融合输入对可用数据范围仍须按 smoke/尺寸协议核验 |
+| SeAFusion、SHIP | SeAFusion 为 FMB/MSRS 权重；SHIP 为 M3FD/FMB/MSRS 权重 | 纯融合。数据选择由输入协议与预检决定，训练来源只作说明；smoke 通过不代表每个算法×数据集组合均已整集运行 |
 | SegMiF | 候选权重存在；Mask2 输入缺失 | 暂不发布为可运行版本 |
 | M3FD YOLO / FMB SegFormer / MSRS SegFormer | 以融合图为输入的下游基准 | 分别只用于各自固定数据集和类别协议 |
 
@@ -68,7 +68,7 @@
 - ControlFusion：M3FD test `00002`，run `31b2b4492c5e4719a1f3d719a7355ce5`，10343 `cuda:0`，20 项成功；mAP@0.50 `0.4638778409`，13 个真值、27 个预测。
 - DFPIR → Pixel average：DDL-12 `llsn/010167`，run `ffc52d10119f430485938592be905e90`，10358 `cuda:1`，6 项 IQA 成功且保留增强图。
 - Text-IF FMB val：run `8a1451334b774245b4228aa5fcc3cb36`，18/18；MMIF-EMMA FMB test：run `e54e35f5074c4afea4851d75fcba6d7d`，18/18。
-- SHIP-FMB/MSRS test：runs `cc06996176d149a59632c2475cb7aff0` / `513afff9932b4a82a65b61a130790c73`，分别 18/18。设备修复使官方 CDC 的临时张量跟随选择的 GPU 编号。
+- SHIP-FMB/MSRS test：runs `cc06996176d149a59632c2475cb7aff0` / `513afff9932b4a82a65b61a130790c73`，分别 18/18；SHIP-M3FD test `00048` run `c17992b7151f472a95b0d7fb833fa347`，20/20（含默认 YOLO）。设备修复使官方 CDC 的临时张量跟随选择的 GPU 编号。
 - FMB SegFormer test `00043`：run `2dcacfd5cab247b5808eb6ed9cb8d42b`，19 项状态成功、48 万有效像素、mIoU `0.4989954804`；任务结果 ZIP 已检查实际成员。
 - FLC-Rural CPU/GPU 同图比较：runs `0739325c951748e7a3eb0e0496191aff` / `8339302a201d46128efcc7ffdadf17fc`，融合 PNG SHA 一致，18 项成功，最大绝对分差 `0.00362396240234375`。
 
