@@ -20,9 +20,11 @@
 | 无需训练 | 无参数的确定性基线 Pixel average |
 | 训练来源未知 | 没有可核实的结构化来源声明；不根据模型名称或权重文件名猜测 |
 
-2026-12-14 的历史查询曾对三台节点请求 `/api/model-packages`，当时六个包的训练声明为空。该表只记录来源补录前状态，已由本文末尾当前 20 模型生产目录结果覆盖：
+### 2026-12-14 来源补录前的历史状态（已被下文更新覆盖）
 
-| 当前生产包 | 训练来源分类 | 依据 |
+2026-12-14 的历史查询曾对三台节点请求 `/api/model-packages`，当时六个包的训练声明为空。以下只保留当时的审计记录，不能作为当前标签使用：
+
+| 当时查询的模型包 | 当时来源分类 | 当时依据 |
 |---|---|---|
 | AdaFusion | 未知 | 生产登记没有训练数据集/split 声明 |
 | MTFusion | 未知 | 生产登记没有训练数据集/split 声明 |
@@ -31,7 +33,7 @@
 | FMB SegFormer | 未知 | 生产登记没有训练数据集/split 声明 |
 | MSRS SegFormer | 未知 | 生产登记没有训练数据集/split 声明 |
 
-因此，这六项里五个带检查点的包应显示“训练来源未知”，一个 Pixel average 显示“无需训练”。这不表示它们不能评测。后续导入者可选择填写来源；空缺时系统保留未知标记。对于 AdaFusion/MTFusion/YOLO/SegFormer 的训练数据集和划分，目前没有足够证据可作更细分类。
+当时的结论是五个带检查点的包显示“训练来源未知”，Pixel average 显示“无需训练”。该结论已由 2026-12-15 的用户确认信息和线上配置替代。
 
 ## 认证弹窗检查与处理
 
@@ -65,7 +67,7 @@
 
 用户明确 AdaFusion 训练于 DDL-12，MTFusion 联合训练于 M3FD、FMB、RGBT-CC；M3FD YOLO、FMB SegFormer、MSRS SegFormer 是分别在相应数据集融合图像上训练的默认下游基准。用户没有提供训练划分，因此当前 SHA-256 声明不填写 `split`，系统按“同一数据集，划分待确认”显示，不推断 train/val。下游基准角色和 `fused_image` 输入域随声明保存。实现见 `backend/deployment/training-declarations.json` 与[全阶段完成情况](PROJECT-STAGE-REVIEW.md)。
 
-生产登记包的训练映射使用固定 checkpoint SHA-256；旧运行快照仍保存运行时实际使用的历史声明，不追溯改写。新的模型 API、预检、运行快照、比较、运行详情和离线 HTML 会包含最新声明。分数及融合/任务预测不需重新计算。
+生产登记包的训练映射使用固定 checkpoint SHA-256；本地声明文件 SHA-256 为 `df3c87e7ea5abf35f7ad6ce14b5ba1c9df0845ecebbbe934948238df5fe97df7`，与 NAS 当前发布 `deployment/current/backend/deployment/training-declarations.json` 一致。该文件按 AdaFusion、MTFusion 和三个下游基准的权重摘要绑定用户确认的来源；MTFusion 记录 M3FD/FMB/RGBT-CC，下游权重记录对应数据集、`downstream_baseline` 角色和 `fused_image` 输入域。未提供的训练划分留空。EMMA/ReCoNet 的泛化定位和其他已登记模型的未知来源也只作描述，不限制评测。旧运行快照仍保存运行时实际使用的历史声明，不追溯改写；新的模型 API、预检、运行快照、比较、运行详情和离线 HTML 会包含最新声明。分数及融合/任务预测不需重新计算。
 
 节点认证返回 `403` 时，现在附带稳定的 `node_token_invalid` code。浏览器端只对这个 code 刷新工作台节点配置，并在请求体可重放时使用新 token 重试一次；其他 403、错误来源和不可重放请求不会刷新重试。失效 Bearer 仍不带 `WWW-Authenticate`，因此不会触发 Basic 登录弹窗。Playwright 回归已模拟旧 token → 刷新配置 → 新 token 请求成功；生产发布和三节点现场 API 核验结果由本节后续补记。
 
