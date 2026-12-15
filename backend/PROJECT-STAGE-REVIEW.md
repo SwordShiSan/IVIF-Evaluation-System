@@ -85,3 +85,5 @@
 **用户确认保留但当前不实现：**聊天式 AI 评测、MTFusion AI 自动导入、人群计数、单条任务跨服务器切片。每次评测仍由用户选择算法和数据集；独立运行任务可并发调度。
 
 **测试记录：**本轮后端全量回归 211 项通过；前端 `fleet-token-refresh` 回归和 Vite 构建通过；OpenSpec 变更校验通过；三节点 ready 和目录接口已复核。FLC-Rural 整集任务已取消，临时输入已清理。
+
+**最终复核：** 2026-12-15 已发布 `deepseek-recheck-20261215-48d7d7b`，三节点 readiness 均为 200，匿名请求均为 401。worker 均加载 Kornia 运行路径，10354、10358 隔离内导入成功，10343 的隔离限制仍存在。10358 当前发布版后端 211 项测试再次通过，记录见 NAS `deployment/validation/final-regression-20261215-48d7d7b/unittest.log`。
