@@ -42,7 +42,8 @@ export interface Model {
   name: string
   package?: string
   kind?: 'detection' | 'segmentation' | 'preprocessor'
-  preprocessor?: { dataset_id: string; input: string; artifact: string; supported_conditions: string[] }
+  preprocessor?: { dataset_id: string; input: string; artifact: string; supported_conditions: string[];
+    inputs?: string[]; condition_inputs?: Record<string, string> }
   code_sha256: string
   weight_sha256: string | null
   capabilities: {

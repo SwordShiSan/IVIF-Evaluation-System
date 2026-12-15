@@ -327,7 +327,9 @@ class Review:
         targets, predictions = [], []
         names = ["infrared", "visible"]
         if self.snapshot.get("preprocessor"):
-            names.append(self.snapshot["preprocessor"].get("artifact", "enhanced_visible"))
+            preprocessor = self.snapshot["preprocessor"]
+            modality = preprocessor.get("input_by_condition", {}).get(sample.get("condition"))
+            names.append("enhanced_" + modality if modality else preprocessor.get("artifact") or "enhanced_visible")
         names.append("fused_image")
         if target:
             names.append("label")

@@ -9,6 +9,18 @@ from urllib.parse import urlsplit, urlunsplit
 from .run_inputs import RunInputError
 
 
+def error_message(error):
+    """Translate provider billing failures from both HTTP and LangChain clients."""
+    current = error
+    seen = set()
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if getattr(current, "status_code", None) == 402 or getattr(current, "code", None) == 402:
+            return "DeepSeek 账户余额不足，请充值后重试"
+        current = current.__cause__ or current.__context__
+    return str(error)
+
+
 def chat_model():
     """Create a LangChain ChatOpenAI client for the configured DeepSeek endpoint."""
     filename = os.getenv("IVIF_DEEPSEEK_KEY_FILE")
@@ -77,6 +89,8 @@ def chat(messages, *, tools=None):
         with opener.open(request, timeout=75) as response:
             result = json.loads(response.read(2 * 1024 * 1024))
     except HTTPError as error:
+        if error.code == 402:
+            raise RunInputError("DeepSeek 账户余额不足，请充值后重试") from None
         raise RunInputError(f"DeepSeek 返回 HTTP {error.code}") from None
     except URLError as error:
         reason = error.reason

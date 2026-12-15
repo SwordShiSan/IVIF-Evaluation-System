@@ -103,6 +103,20 @@ class AiPhaseTests(TestCase):
         self.assertEqual(build_opener.call_args.args[0].proxies, {})
 
     @patch("evaluation.deepseek.build_opener")
+    def test_deepseek_insufficient_balance_is_actionable(self, build_opener):
+        from urllib.error import HTTPError
+        from unittest.mock import patch as patch_env
+        from evaluation.run_inputs import RunInputError
+
+        build_opener.return_value.open.side_effect = HTTPError("https://example.com", 402, "", {}, None)
+        with TemporaryDirectory() as folder:
+            key_file = Path(folder) / "key"
+            key_file.write_text("test-key", encoding="utf-8")
+            with patch_env.dict("os.environ", {"IVIF_DEEPSEEK_KEY_FILE": str(key_file)}, clear=True):
+                with self.assertRaisesRegex(RunInputError, "余额不足"):
+                    deepseek_chat([{"role": "user", "content": "{}"}])
+
+    @patch("evaluation.deepseek.build_opener")
     def test_deepseek_proxy_requires_explicit_configuration(self, build_opener):
         from unittest.mock import patch as patch_env
         from unittest.mock import MagicMock

@@ -209,6 +209,30 @@ class RunTests(unittest.TestCase):
         self.assertEqual(unsupported.status_code, 422)
         self.assertIn("supported degradation condition", unsupported.json["error"])
 
+    def test_multimodal_preprocessor_freezes_automatic_and_manual_input(self):
+        package = self.settings.model_root / "dual"
+        package.mkdir()
+        (package / "entry.py").write_text("# fixture", encoding="utf-8")
+        (package / "weight.pth").write_bytes(b"weight")
+        self.describe_model.return_value = {"contexts": [
+            {"id": modality, "dataset_id": "ddl-12", "classes": [], "inputs": [modality],
+             "artifacts": [f"enhanced_{modality}"]} for modality in ("visible", "infrared")
+        ]}
+        registered = self.client.post("/api/model-packages", json={
+            "name": "dual", "package": "dual", "entry": "entry.py", "weight": "dual/weight.pth",
+            "kind": "preprocessor", "preprocessor_dataset_id": "ddl-12", "supported_conditions": ["llsn", "IR_Noise"],
+            "condition_inputs": {"llsn": "visible", "IR_Noise": "infrared"},
+        })
+        self.assertEqual(registered.status_code, 201, registered.json)
+        common = {"model_id": self.model_id, "dataset_id": "ddl-12", "scope": "test", "metrics": ["piqe"],
+                  "device": "cpu", "preprocessor_model_id": registered.json["model_id"]}
+        for choice, expected in (("auto", "visible"), ("infrared", "infrared")):
+            response = self.client.post("/api/runs/preview", json=common | {"preprocessor_input": choice})
+            self.assertEqual(response.status_code, 200, response.json)
+            self.assertEqual(response.json["preprocessor"]["input_by_condition"], {"llsn": expected})
+        response = self.client.post("/api/runs/preview", json=common | {"preprocessor_input": "other"})
+        self.assertEqual(response.status_code, 422)
+
     def test_node_qualified_run_url_serves_workbench_entry(self):
         response = self.client.get("/runs/10358/main/" + "a" * 32)
         self.assertEqual(response.status_code, 200)

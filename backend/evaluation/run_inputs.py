@@ -28,6 +28,7 @@ class Settings:
     history_sources: Path | None = None
     asset_root: Path | None = None
     asset_staging_root: Path | None = None
+    segmif_auxiliary_root: Path | None = None
 
     @classmethod
     def from_env(cls):
@@ -40,13 +41,18 @@ class Settings:
         history = os.getenv("IVIF_HISTORY_SOURCES")
         asset_root = os.getenv("IVIF_ASSET_ROOT")
         asset_staging = os.getenv("IVIF_ASSET_STAGING_ROOT")
+        segmif_auxiliary = os.getenv("IVIF_SEGMIF_AUX_ROOT")
         return cls(*paths, os.getenv("IVIF_CPU_IMAGE", cls.cpu_image),
                    os.getenv("IVIF_CUDA_IMAGE", cls.cuda_image),
                    Path(auxiliary).resolve() if auxiliary else None,
                    Path(defaults).resolve() if defaults else None,
                    Path(history).resolve() if history else None,
                    Path(asset_root).resolve() if asset_root else None,
-                   Path(asset_staging).resolve() if asset_staging else None)
+                   Path(asset_staging).resolve() if asset_staging else None,
+                   Path(segmif_auxiliary).resolve() if segmif_auxiliary else None)
+
+    def auxiliary_for(self, name):
+        return self.segmif_auxiliary_root if name == "segmif_mask" else self.auxiliary_root
 
     def runtime_images(self, kind):
         if kind == "preprocessor":
@@ -128,7 +134,8 @@ def package_paths(settings, package):
         if not ai_sandbox_available():
             raise RunInputError("当前节点未通过 Docker 或 Bubblewrap 隔离能力检查，不能运行 AI 生成模型")
     for protected in (settings.state_root, settings.data_root, settings.catalog_root,
-                      settings.iqa_cache, settings.auxiliary_root, settings.asset_staging_root):
+                      settings.iqa_cache, settings.auxiliary_root, settings.segmif_auxiliary_root,
+                      settings.asset_staging_root):
         if protected is None:
             continue
         protected = protected.resolve()

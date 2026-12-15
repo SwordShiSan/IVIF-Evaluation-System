@@ -6,11 +6,11 @@
 
 ## 2026-12-15 生产发布状态
 
-- **生产模型目录：** 三节点选择器已同步 20 个模型包：16 个纯融合方法版本、DFPIR 可选前置预处理器、M3FD YOLO/FMB SegFormer/MSRS SegFormer 三个下游基准。来源未知的模型仍可评测。重复或失败的临时版本已退休并保留历史；AdaFusion3 不重复登记。
+- **生产模型目录：** 三节点选择器已同步已发布模型，新增 SegMiF-FMB、SegMiF-MSRS 和 DFPIR-5D 双模态预处理器。M3FD YOLO/FMB SegFormer/MSRS SegFormer 仍作为下游基准。重复或失败的版本已退休并保留历史；AdaFusion3 不重复登记。
 - **已发布基础算法：** AdaFusion、MTFusion、Pixel average、ControlFusion、DecompositionForFusion、SeAFusion-FMB/MSRS、SHIP-M3FD/FMB/MSRS、CDDFuse-M3FD/FMB/MSRS、MMIF-EMMA、ReCoNet、Text-IF。DFPIR 作为 DDL-12 预处理器单独发布。真实 smoke 证据及适用协议见[算法与数据集收尾验收](ALGORITHM-AND-DATASET-CLOSEOUT.md)。
-- **唯一模型阻塞：** SegMiF 原始入口要求逐样本 `Mask2_*` 显著图；当前清单没有这一输入，也没有可核验的生成协议。未以 SAM 或真值代替，尚不发布为可运行版本。
-- **训练来源：** AdaFusion—DDL-12；MTFusion—M3FD/FMB/RGBT-CC；MMIF-EMMA、ReCoNet—泛化性；Text-IF—EMS；CDDFuse、SeAFusion、SHIP 各 checkpoint 按对应数据集声明。未知来源字段只标记信息缺项，不作为选择/评测限制。
-- **数据与节点：** 三节点 API readiness 均正常。共享目录摘要 `b48db2be1826be8004ed4c4ef3c1115bf179d5b7e9cf7dea353dadbf062ec2b9`；11 个部署数据集、12,846 个测试用途样本。逐节点范围与未发布数据集边界见[最终收尾记录](FINAL-CLOSEOUT.md)。
+- **SegMiF：** 使用已授权的 `Mask2_fmb`、`Mask2_msrs`，按测试样本键绑定并校验摘要，FMB 和 MSRS 的真实 worker 样本均已通过。内部语义编码用于融合，发布产物为融合图。
+- **训练来源：** AdaFusion、ControlFusion—DDL-12；MTFusion—M3FD/FMB/RGBT-CC；DecompositionForFusion、MMIF-EMMA、ReCoNet—泛化性；Text-IF—EMS；CDDFuse、SeAFusion、SHIP 各 checkpoint 按对应数据集声明。未知来源字段只标记信息缺项，不作为选择/评测限制。
+- **数据与节点：** 三节点 API readiness 均正常。12 个部署数据集、12,876 个测试用途样本，含 BTIFD test 30 对。逐节点范围与未发布数据集边界见[最终收尾记录](FINAL-CLOSEOUT.md)。
 
 ### 当前正式模型 ID
 
@@ -22,9 +22,10 @@
 | M3FD 检测评价器 | YOLO | `ae21b6a9223fb33ae2e7172ed8ba5235107c45ce8eb901d6d141e2ed34cdb644` |
 | FMB 分割评价器 | SegFormer | `0c5bb23eca93d4ea65c5d13cec261d673fbab23d1c8f56f1455990bf90f604dc` |
 | MSRS 分割评价器 | SegFormer | `4e10df892a6ba94340b9d2c8ac56d861277dda4df17dd91eedfc45545d09fa12` |
-| ControlFusion | 融合，来源未知 | `aff26f1924251614cd889e9f3546e27e1f65bcd56a5ad6b482f98e4f182693c1` |
-| DecompositionForFusion | 融合，来源未知 | `0e941aa6f57456d2e8a514d85b1e27ee3c54fd053a2dc9a7343613573597d36f` |
-| DFPIR | DDL-12 可选预处理，来源未知 | `ffdeb3919370c5ed267773844bb4bfb028926b99dbc0e38570870bc31a7a7985` |
+| ControlFusion | 融合，DDL-12 | `aff26f1924251614cd889e9f3546e27e1f65bcd56a5ad6b482f98e4f182693c1` |
+| DecompositionForFusion | 融合，泛化性 | `0e941aa6f57456d2e8a514d85b1e27ee3c54fd053a2dc9a7343613573597d36f` |
+| DFPIR-5D | DDL-12 可选红外/可见光预处理 | `661786c6a176` |
+| SegMiF-FMB / SegMiF-MSRS | 融合，分别绑定 FMB/MSRS 辅助图与权重 | `dd531eb51802` / `c9db22d80c43` |
 | MMIF-EMMA | 融合，泛化性 | `627bbd7731b357ad33e49712287076419553f5db71d6a0b3f20dac7b661e7f10` |
 | Text-IF | 融合，EMS | `a2f6de5fc629d92a6eab78536de4f6019329fd4ac99df52ec038fb0ec6917770` |
 | SHIP-FMB | 融合，FMB | `025cee2bfe8bd0edeaf9f351223da8f26d3ecc5e9c90cf68ff7bfd6236104d68` |
@@ -43,15 +44,15 @@
 | 算法目录 | 本地测试入口 | 已发现权重 | 接入状态 / 下一步 |
 |---|---|---|---|
 | `AdaFusion3` | `test.py` | `checkpoint.pth`、`checkpoint_lastest.pth` | 目录别名复用生产 AdaFusion；训练来源声明为 DDL-12，不创建重复模型。 |
-| `ControlFusion-main` | `test.py` | `both.pth`、`final.pth`、`one.pth` | 预置适配已发布，M3FD test `00002` 生产融合+YOLO smoke 成功；修正非联合条件统一加载 `one.pth`。来源未知可评测。 |
-| `DecompositionForFusion-main` | `test.py` | `models.pth` | 已发布为来源未知版本；AI 接入真实样本 smoke 已通过，未知来源不阻止评测。 |
-| `DFPIR-main` | `test_3D_DFPIR.py`、`test_5D_DFPIR.py` | 5D `.pth.tar` checkpoint | 已发布为 DDL-12 可选可见光预处理器；与 Pixel average 的 llsn 真实运行和 IR 不支持条件预检回归通过。 |
+| `ControlFusion-main` | `test.py` | `both.pth`、`final.pth`、`one.pth` | 标记 DDL-12；M3FD test `00002` 生产融合+YOLO smoke 成功，非联合条件加载 `one.pth`。 |
+| `DecompositionForFusion-main` | `test.py` | `models.pth` | 标记泛化性；真实样本 smoke 已通过。 |
+| `DFPIR-main` | `test_3D_DFPIR.py`、`test_5D_DFPIR.py` | 5D `.pth.tar` checkpoint | 已发布为 DDL-12 可选预处理器；红外和可见光真实样本均通过。红外条纹、低对比度使用近似提示。 |
 | `MMIF-CDDFuse-main` | `test_IVF.py`、`test_MIF.py` | M3FD、FMB、MSRS checkpoint | 三种 checkpoint 均在生产发布；M3FD/FMB 正式版与原 AI 包的代码及权重 SHA 相同，重复 AI 登记退役；MSRS 保留通过 smoke 的已发布包。来源分别标记 M3FD/FMB/MSRS。 |
 | `MMIF-EMMA` | `test.py` | `model/EMMA.pth` | 已发布为泛化性模型；FMB test `00043` 生产 worker 18 项 smoke 成功。此前 AI 导入与作者输出对照见[资产验收记录](ASSET-CATALOG-ACCEPTANCE.md)。 |
 | `MTFusion` | `eval.py`、`eval_seg.py` 等 | 多个任务/分析权重和 CLIP 权重 | 生产已有原生 MTFusion 登记。其 SAM 输入和检测/分割上下文按既有专门协议处理，不作为纯融合模型导入。 |
 | `Reconet` | `exp/test_register/test_register.py` | `archive/params.pth`、`m-register.ckpt`、`u-register.ckpt` 等 | 已发布泛化性模型，既有 FMB 真实样本验收记录；训练来源标签不限制其他数据集泛化评测。 |
 | `SeAFusion` | `SeAFusion-main/test.py` | FMB、MSRS 等数据集对应权重 | FMB、MSRS 两种权重均已发布并有真实 smoke；重复 AI 导入的 MSRS 版本已退役。 |
-| `SegMiF` | `test_fusion.py`、`test_segmentation.py` | FMB、MSRS 各有融合与联合权重候选 | 暂未发布。测试入口需要逐样本 `Mask2_*` 显著图；当前生产数据集没有对应输入映射，源码也未提供可核验的生成程序/参数协议。不能以 MTFusion SAM 或语义真值替换。 |
+| `SegMiF` | `test_fusion.py`、`test_segmentation.py` | FMB、MSRS 各有融合与联合权重 | 已使用 `Mask2_fmb` / `Mask2_msrs` 及对应权重发布。仅选取发布测试清单中的图像，FMB/MSRS 真实融合样本已通过。 |
 | `SHIP` | `SHIP_FMB/test.py`、`SHIP_M3FD/test.py`、`SHIP_MSRS/test.py` | FMB、M3FD、MSRS 各有 `net_g_latest.pth` | 三种权重分别发布；FMB/MSRS 在 test 实样通过 18 项融合/IQA，官方 CDC `.cuda()` 已通过 `cuda:1` 适配。 |
 | `Text-IF` | `test_from_dataset.py` | `text_fusion_power.pth` 等 | 已发布并声明 EMS 训练；FMB val 实样 18 项 smoke 通过，文本提示与条件映射冻结到运行快照。 |
 

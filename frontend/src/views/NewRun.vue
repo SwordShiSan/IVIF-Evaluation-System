@@ -13,7 +13,7 @@ const metrics = ref<Metric[]>([])
 const recent = ref<RunPage['runs']>([])
 const form = reactive({ model_id: '', dataset_id: '', scope: '', condition: '', device_mode: 'recommend',
   node_id: '', cpu_node_id: '', device: '', task_mode: 'auto', downstream_model_id: '',
-  preprocessor_model_id: '', seed: 0 })
+  preprocessor_model_id: '', preprocessor_input: 'auto', seed: 0 })
 const selection = ref<Record<string, string>>({})
 const samplePage = ref<SampleRef[]>([])
 const sampleQuery = ref('')
@@ -43,7 +43,12 @@ const downstream = computed(() => registry.value.filter(item => item.kind && ite
   context.dataset_id === form.dataset_id && context.classes.join('\0') === chosen.value?.protocol.classes.join('\0'))))
 const preprocessorModels = computed(() => registry.value.filter(item => item.kind === 'preprocessor'
   && item.preprocessor?.dataset_id === form.dataset_id
-  && !!form.condition && item.preprocessor.supported_conditions.includes(form.condition)))
+  && (item.preprocessor.condition_inputs || (!!form.condition && item.preprocessor.supported_conditions.includes(form.condition)))))
+const selectedPreprocessor = computed(() => preprocessorModels.value.find(item => item.model_id === form.preprocessor_model_id))
+const enhancementEnabled = computed({
+  get: () => !!form.preprocessor_model_id,
+  set: (enabled: boolean) => { form.preprocessor_model_id = enabled ? preprocessorModels.value[0]?.model_id || '' : '' },
+})
 const hasPreprocessorForDataset = computed(() => registry.value.some(item => item.kind === 'preprocessor'
   && item.preprocessor?.dataset_id === form.dataset_id))
 const selectedCount = computed(() => Object.keys(selection.value).length)
@@ -86,6 +91,7 @@ const payload = computed(() => ({
   device: target.value?.device || '', task_mode: supportsTask.value ? form.task_mode : 'auto',
   downstream_model_id: form.task_mode !== 'native' ? form.downstream_model_id || undefined : undefined,
   preprocessor_model_id: form.preprocessor_model_id || undefined,
+  preprocessor_input: selectedPreprocessor.value?.preprocessor?.condition_inputs ? form.preprocessor_input : undefined,
   seed: form.seed, selection_mode: selectionMode.value,
   sample_keys: selectionMode.value === 'selected' ? Object.keys(selection.value) : undefined,
   metrics: metricIds.value ?? undefined,
@@ -117,6 +123,7 @@ watch(() => form.dataset_id, () => {
   form.task_mode = 'auto'
   form.downstream_model_id = ''
   form.preprocessor_model_id = ''
+  form.preprocessor_input = 'auto'
   metricIds.value = null
 }, { flush: 'sync' })
 watch(() => form.scope, () => { form.condition = '' }, { flush: 'sync' })
@@ -289,13 +296,20 @@ async function submit() {
             <option value="selected">自选图像</option>
           </select></label>
         </div>
-        <label v-if="hasPreprocessorForDataset" class="preprocessor-choice">退化图像预增强（可选）
-          <select v-model="form.preprocessor_model_id" aria-label="退化图像预增强">
-            <option value="">不使用预增强</option>
-            <option v-for="item in preprocessorModels" :key="item.model_id" :value="item.model_id">{{ item.name }}</option>
-          </select>
-          <small v-if="!form.condition" class="muted">先选择一种具体退化条件；未支持的退化类型不会显示该模型。</small>
-        </label>
+        <div v-if="hasPreprocessorForDataset" class="preprocessor-choice">
+          <label class="checkbox-label"><input v-model="enhancementEnabled" type="checkbox" :disabled="!preprocessorModels.length" /> 使用退化图像预增强</label>
+          <template v-if="enhancementEnabled">
+            <label v-if="preprocessorModels.length > 1">增强模型<select v-model="form.preprocessor_model_id">
+              <option v-for="item in preprocessorModels" :key="item.model_id" :value="item.model_id">{{ item.name }}</option>
+            </select></label>
+            <span v-else class="muted">{{ selectedPreprocessor?.name }}</span>
+            <label v-if="selectedPreprocessor?.preprocessor?.condition_inputs">增强对象<select v-model="form.preprocessor_input">
+              <option value="auto">按退化条件自动选择</option><option value="infrared">红外图像</option><option value="visible">可见光图像</option>
+            </select></label>
+            <small v-if="selectedPreprocessor?.preprocessor?.condition_inputs" class="muted">手动选择会对所选模态应用当前退化提示。红外条纹和低对比度使用近似提示。</small>
+          </template>
+          <small v-if="!preprocessorModels.length" class="muted">请先选择支持的退化条件。</small>
+        </div>
         <div v-if="eligibleScope" class="inline-tags">
           <span class="tag">{{ eligibleScope.paired_count }} 对红外/可见光</span>
           <span v-if="supportsTask" class="tag">{{ eligibleScope.annotated_count }} 张有任务标签</span>

@@ -7,7 +7,9 @@
 ## 变更内容
 
 - 发布 ControlFusion、DecompositionForFusion、DFPIR、SeAFusion、SegMiF、SHIP，以及 MMIF-CDDFuse 的 M3FD/FMB/MSRS 权重版本、MMIF-EMMA、ReCoNet 和 Text-IF；AdaFusion3 复用现有 AdaFusion，不重复登记。
-- 为 DFPIR 增加通用前置增强接口，仅对其真实支持的 DDL-12 可见光退化条件开放；训练来源和模型兼容性以说明信息呈现。
+- 为 DFPIR 增加通用前置增强接口，支持 DDL-12 红外与可见光选择并标注近似提示；训练来源和模型兼容性以说明信息呈现。
+- 使用授权的 SegMiF Mask2 测试输入发布 FMB/MSRS 版本，发布 BTIFD 官方 30 对测试图并验证整集结果。
+- 分节点验证 AI 隔离执行能力及 DeepSeek 连通状态，记录系统限制和余额错误。
 - 训练来源不做准入判断；为泛化方法提供显式标记，未知来源也保持可选。
 - 对每个发布版本使用真实测试样本完成推理 smoke，更新算法目录、模型来源和失败项记录。
 - 完成 FLC-Rural test 全量评测；量化 CPU 吞吐及同一冻结样本 CPU/GPU 指标差异。

@@ -1,6 +1,7 @@
-"""Evaluation adapter for DFPIR's visible-light restoration checkpoint."""
+"""Optional DFPIR restoration of the selected source modality."""
 
 import hashlib
+import inspect
 import os
 from pathlib import Path
 import sys
@@ -10,7 +11,9 @@ from PIL import Image
 
 
 def describe():
-    return {"inputs": ["visible"], "artifacts": ["enhanced_visible"]}
+    return {"contexts": [{"id": f"dfpir-{modality}", "dataset_id": "ddl-12", "classes": [],
+                           "inputs": [modality], "artifacts": [f"enhanced_{modality}"]}
+                          for modality in ("visible", "infrared")]}
 
 
 def _prompt(condition):
@@ -27,6 +30,11 @@ def _prompt(condition):
         "llsn": "Lowlight degradation",
         "oelc": "Hazy degradation with normal haze",
         "rhrn": "Rain degradation with rain lines",
+        # The 5D checkpoint has no stripe/contrast prompt. These are explicit
+        # approximations for exploratory infrared restoration.
+        "IR_Noise": "Gaussian noise with a standard deviation of 25",
+        "IR_Stripe_noise": "Gaussian noise with a standard deviation of 25",
+        "IR_Low_contrast": "Hazy degradation with normal haze",
     }
     try:
         return prompts[condition]
@@ -76,7 +84,8 @@ def infer(request):
         parameter.requires_grad_(False)
 
     model = ChannelShuffle_skip_textguaid(device=str(device)).to(device)
-    checkpoint = torch.load(request["weight_path"], map_location="cpu", weights_only=False)
+    load_options = {"weights_only": False} if "weights_only" in inspect.signature(torch.load).parameters else {}
+    checkpoint = torch.load(request["weight_path"], map_location="cpu", **load_options)
     state = checkpoint.get("state_dict", checkpoint) if isinstance(checkpoint, dict) else checkpoint
     if not isinstance(state, dict):
         raise ValueError("DFPIR checkpoint must contain a state_dict")
@@ -96,8 +105,11 @@ def infer(request):
     with torch.inference_mode():
         text_code = clip_model.encode_text(tokens).to(dtype=torch.float32)
         results = []
+        modality = request.get("inputs", ["visible"])[0]
+        if modality not in {"visible", "infrared"}:
+            raise ValueError("DFPIR requires one source modality")
         for sample in request["samples"]:
-            image, (height, width) = _load_image(request["data_root"], sample["visible"]["path"])
+            image, (height, width) = _load_image(request["data_root"], sample[modality]["path"])
             image = image.to(device)
             pad_h, pad_w = (-height) % 16, (-width) % 16
             if pad_h or pad_w:
@@ -108,8 +120,12 @@ def infer(request):
             key = hashlib.sha256(sample["sample_key"].encode("utf-8")).hexdigest()
             output = Path(request["output_dir"]) / "preprocessed" / f"{key}.png"
             output.parent.mkdir(parents=True, exist_ok=True)
-            Image.fromarray(rgb, mode="RGB").save(output, format="PNG")
+            image_out = Image.fromarray(rgb, mode="RGB")
+            if modality == "infrared":
+                image_out = image_out.convert("L")
+            image_out.save(output, format="PNG")
             results.append({"sample_key": sample["sample_key"],
-                            "artifacts": {"enhanced_visible": output.relative_to(request["output_dir"]).as_posix()},
-                            "metadata": {"condition": condition, "prompt": prompt}})
+                            "artifacts": {f"enhanced_{modality}": output.relative_to(request["output_dir"]).as_posix()},
+                            "metadata": {"condition": condition, "prompt": prompt, "modality": modality,
+                                         "prompt_approximation": condition in {"IR_Stripe_noise", "IR_Low_contrast"}}})
     return {"samples": results}

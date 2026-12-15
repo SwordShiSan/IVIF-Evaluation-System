@@ -14,16 +14,17 @@ def load_adapter(name):
 
 
 class FoundationAdapterContractTests(unittest.TestCase):
-    def test_dfpir_declares_only_visible_restoration_and_supported_conditions(self):
+    def test_dfpir_declares_both_modalities_and_explicit_prompt_approximations(self):
         adapter = load_adapter("dfpir")
-        self.assertEqual(adapter.describe(), {
-            "inputs": ["visible"], "artifacts": ["enhanced_visible"],
-        })
+        contexts = adapter.describe()["contexts"]
+        self.assertEqual([c["inputs"] for c in contexts], [["visible"], ["infrared"]])
+        self.assertEqual([c["artifacts"] for c in contexts], [["enhanced_visible"], ["enhanced_infrared"]])
         self.assertEqual(adapter._prompt("llsn"), "Lowlight degradation")
         self.assertEqual(adapter._prompt("VI_Noise"),
                          "Gaussian noise with a standard deviation of 25")
+        self.assertIn("Gaussian noise", adapter._prompt("IR_Noise"))
         with self.assertRaisesRegex(ValueError, "does not support"):
-            adapter._prompt("IR_Noise")
+            adapter._prompt("unknown")
 
     def test_controlfusion_declares_generic_fusion_and_routes_only_named_joint_conditions(self):
         adapter = load_adapter("controlfusion")

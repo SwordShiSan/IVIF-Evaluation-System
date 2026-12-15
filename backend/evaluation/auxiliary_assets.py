@@ -16,6 +16,7 @@ from .run_inputs import RunInputError, checked_path, file_digest
 
 
 AUXILIARY_SOURCES = {"vis_sam": "visible", "inf_sam": "infrared"}
+AUXILIARY_SOURCES["segmif_mask"] = "visible"
 ARCHIVE_DATASETS = {"m3fd": "M3FD", "fmb": "FMB"}
 
 
@@ -23,6 +24,15 @@ def _mask_dimensions(data, path):
     with _decoded_image(data, "invalid_auxiliary_image") as image:
         if image.format != "PNG" or image.mode != "L":
             raise RunInputError(f"Expected a single-channel 8-bit PNG auxiliary image: {path}")
+        return image.size
+
+
+def _auxiliary_dimensions(data, path, name):
+    if name != "segmif_mask":
+        return _mask_dimensions(data, path)
+    with _decoded_image(data, "invalid_auxiliary_image") as image:
+        if image.format != "PNG" or image.mode not in {"L", "RGB"}:
+            raise RunInputError(f"Expected a grayscale or RGB SegMiF PNG: {path}")
         return image.size
 
 
@@ -198,11 +208,14 @@ def build_directory_auxiliary_manifest(data_root, manifest, output):
                              source_kind="directory", source_dataset=dataset_relative.as_posix())
 
 
-def load_auxiliary_manifest(root, manifest):
+def load_auxiliary_manifest(root, manifest, namespace=None):
     """Load the SAM catalog bound to the specified phase-one dataset manifest."""
     dataset = manifest["dataset_id"]
     try:
-        path = checked_path(root, f"{dataset}.json")
+        if namespace not in {None, "segmif"}:
+            raise RunInputError("Unknown auxiliary manifest namespace")
+        suffix = f".{namespace}" if namespace else ""
+        path = checked_path(root, f"{dataset}{suffix}.json")
         document = json.loads(path.read_bytes())
         digest = document.pop("manifest_sha256")
         if (document["schema_version"] != 1 or document["dataset_id"] != dataset
@@ -213,6 +226,28 @@ def load_auxiliary_manifest(root, manifest):
         raise RunInputError(f"Invalid SAM manifest for {dataset}") from error
     document["manifest_sha256"] = digest
     return document
+
+
+def load_input_auxiliary_manifest(root, manifest, names, segmif_root=None):
+    """Combine independent auxiliary catalogs without changing existing SAM bindings."""
+    groups = []
+    if set(names) - {"segmif_mask"}:
+        groups.append(load_auxiliary_manifest(root, manifest))
+    if "segmif_mask" in names:
+        if segmif_root is None:
+            raise RunInputError("IVIF_SEGMIF_AUX_ROOT is required for SegMiF masks")
+        groups.append(load_auxiliary_manifest(segmif_root, manifest, "segmif"))
+    if len(groups) == 1:
+        return groups[0]
+    samples = {}
+    for group in groups:
+        for key, entry in group["samples"].items():
+            target = samples.setdefault(key, {"assets": {}, "issues": {}, "reference_order": None})
+            target["assets"].update(entry["assets"])
+            target["issues"].update(entry["issues"])
+            if entry.get("reference_order") is not None:
+                target["reference_order"] = entry["reference_order"]
+    return {"samples": samples, "manifest_sha256": _digest([g["manifest_sha256"] for g in groups])}
 
 
 def attach_auxiliary_inputs(aux_manifest, sample, names):
@@ -239,7 +274,7 @@ def stage_auxiliary_input(root, name, asset, staging_root=None):
     data = source.read_bytes()
     if sha256(data).hexdigest() != asset["sha256"]:
         raise RunInputError(f"Auxiliary {name} digest changed: {relative}")
-    if _mask_dimensions(data, relative) != (asset["width"], asset["height"]):
+    if _auxiliary_dimensions(data, relative, name) != (asset["width"], asset["height"]):
         raise RunInputError(f"Auxiliary {name} size changed: {relative}")
     if staging_root is not None:
         target = staging_root / relative

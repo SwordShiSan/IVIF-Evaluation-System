@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import sqlite3
 
-from .auxiliary_assets import attach_auxiliary_inputs, load_auxiliary_manifest, stage_auxiliary_input
+from .auxiliary_assets import attach_auxiliary_inputs, load_auxiliary_manifest, load_input_auxiliary_manifest, stage_auxiliary_input
 from .datasets import _summarize
 from .run_inputs import RunInputError, Settings, checked_path, load_manifest, select_samples, stage_asset, stage_sample
 
@@ -224,13 +224,15 @@ def build_inventory(settings, state):
                     stage_asset(settings.data_root, sample, "label")
                 entry["sample_keys"].add(sample["sample_key"])
             if config.get("auxiliary_manifest_sha256"):
+                names = tuple(name for name in ("vis_sam", "inf_sam", "segmif_mask") if name in frozen)
                 if dataset not in auxiliary:
-                    auxiliary[dataset] = load_auxiliary_manifest(settings.auxiliary_root, manifest)
+                    auxiliary[dataset] = load_input_auxiliary_manifest(
+                        settings.auxiliary_root, manifest, names, settings.segmif_auxiliary_root)
                 aux = auxiliary[dataset]
                 if aux["manifest_sha256"] != config["auxiliary_manifest_sha256"]:
                     raise RunInputError(f"SAM digest changed for {dataset}")
-                for name, asset in attach_auxiliary_inputs(aux, sample, ("vis_sam", "inf_sam")).items():
-                    stage_auxiliary_input(settings.auxiliary_root, name, asset)
+                for name, asset in attach_auxiliary_inputs(aux, sample, names).items():
+                    stage_auxiliary_input(settings.auxiliary_for(name), name, asset)
     if not inventory:
         raise RunInputError("No successful runs were found for the deployment")
     for entry in inventory.values():

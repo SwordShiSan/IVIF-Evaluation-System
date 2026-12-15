@@ -104,15 +104,16 @@ def run_ai_job(settings, store):
                                              metadata={"source": "ai-import", "job_id": row["id"],
                                                        "validation": "real-sample-accepted"})
     except Exception as error:
+        from .deepseek import error_message
         status = "FAILED"
         if row["kind"] == "import":
             current = store.get(jobs, row["id"]) or {}
             latest = current.get("result") or {}
-            result = {"error": str(error)[:4000],
+            result = {"error": error_message(error)[:4000],
                       "attempts": getattr(error, "attempts", latest.get("attempts", [])),
                       "stage": latest.get("stage"), "message": latest.get("message")}
         else:
-            result = {"error": str(error)[:2000]}
+            result = {"error": error_message(error)[:2000]}
     with store.engine.begin() as connection:
         connection.execute(jobs.update().where(jobs.c.id == row["id"], jobs.c.status == "RUNNING")
                            .values(status=status, result=result))

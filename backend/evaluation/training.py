@@ -15,7 +15,7 @@ def with_configured_training(package):
     # Explicit declarations attached by an algorithm owner take precedence.
     # System-generated unknown/untrained labels are only fallbacks and may be
     # upgraded by the operator's checkpoint-SHA binding.
-    if not existing or existing.get("source") == "system":
+    if not existing or existing.get("source") == "system" or existing.get("status") == "unknown":
         declarations = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
         key = package.get("weight_sha256") or package["code_sha256"]
         if key in declarations:
@@ -41,7 +41,7 @@ def training_declaration(value, digest):
     status = value["status"]
     role = value.get("role")
     input_domain = value.get("input_domain")
-    if role is not None and (not isinstance(role, str) or role not in {"fusion", "downstream_baseline"}):
+    if role is not None and (not isinstance(role, str) or role not in {"fusion", "downstream_baseline", "preprocessor"}):
         raise RunInputError("Invalid model role in training declaration")
     if input_domain is not None and (not isinstance(input_domain, str)
                                      or input_domain not in {"source_pair", "fused_image"}):

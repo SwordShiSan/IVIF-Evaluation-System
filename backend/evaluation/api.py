@@ -16,7 +16,7 @@ from flask import Flask, jsonify, request, send_file
 
 from .asset_catalog import (algorithm_is_published, asset_catalog_blueprint,
                             dataset_is_published, ensure_algorithm_release)
-from .auxiliary_assets import attach_auxiliary_inputs, load_auxiliary_manifest, stage_auxiliary_input
+from .auxiliary_assets import attach_auxiliary_inputs, load_input_auxiliary_manifest, stage_auxiliary_input
 from .datasets import _digest
 from .downstream import MissingDownstream, resolve_downstream, task_request
 from .history import RunHistory, run_item
@@ -206,9 +206,14 @@ def register_package(settings, data):
             raise RunInputError(f"A {kind} package must declare fused_image input and its task output")
         package["kind"] = kind
     elif kind == "preprocessor":
-        inputs = capabilities.get("inputs", [])
-        artifacts = capabilities.get("artifacts", [])
-        if len(inputs) != 1 or inputs[0] not in MODEL_INPUTS or artifacts != ["enhanced_" + inputs[0]]:
+        contexts = capabilities.get("contexts", [capabilities])
+        modalities = []
+        for item in contexts:
+            inputs, artifacts = item.get("inputs", []), item.get("artifacts", [])
+            if len(inputs) != 1 or inputs[0] not in MODEL_INPUTS or artifacts != ["enhanced_" + inputs[0]]:
+                raise RunInputError("A preprocessor must transform one source modality into its enhanced image artifact")
+            modalities.append(inputs[0])
+        if not modalities or len(set(modalities)) != len(modalities):
             raise RunInputError("A preprocessor must transform one source modality into its enhanced image artifact")
         dataset_id = text_field(data.get("preprocessor_dataset_id"), "preprocessor_dataset_id")
         if re.fullmatch(r"[a-z0-9-]{1,60}", dataset_id) is None:
@@ -219,8 +224,14 @@ def register_package(settings, data):
                 or len(set(conditions)) != len(conditions)):
             raise RunInputError("A preprocessor must declare distinct supported_conditions")
         package["kind"] = "preprocessor"
-        package["preprocessor"] = {"dataset_id": dataset_id, "input": inputs[0],
-                                   "artifact": artifacts[0], "supported_conditions": conditions}
+        package["preprocessor"] = {"dataset_id": dataset_id, "input": modalities[0],
+                                   "artifact": "enhanced_" + modalities[0], "supported_conditions": conditions}
+        if len(modalities) > 1:
+            mapping = data.get("condition_inputs")
+            if (not isinstance(mapping, dict) or set(mapping) != set(conditions)
+                    or any(value not in modalities for value in mapping.values())):
+                raise RunInputError("A multi-modality preprocessor must map each condition to a supported input")
+            package["preprocessor"].update(inputs=modalities, condition_inputs=mapping)
     elif not any("fused_image" in candidate["artifacts"] and "fused_image" not in candidate["inputs"]
                for candidate in capabilities.get("contexts", [capabilities])):
         raise RunInputError("A model package must produce fused_image")
@@ -256,9 +267,10 @@ def _prepare_samples(settings, manifest, samples, inputs, has_task, seed):
     auxiliary_names = sorted(set(inputs) - MODEL_INPUTS)
     auxiliary = None
     if auxiliary_names:
-        if settings.auxiliary_root is None:
+        if any(settings.auxiliary_for(name) is None for name in auxiliary_names):
             raise RunInputError("IVIF_AUX_ROOT is required for inputs: " + ", ".join(auxiliary_names))
-        auxiliary = load_auxiliary_manifest(settings.auxiliary_root, manifest)
+        auxiliary = load_input_auxiliary_manifest(settings.auxiliary_root, manifest, auxiliary_names,
+                                                settings.segmif_auxiliary_root)
     for sample in samples:
         stage_sample(settings.data_root, sample)
         if has_task:
@@ -268,7 +280,7 @@ def _prepare_samples(settings, manifest, samples, inputs, has_task, seed):
         if auxiliary:
             assets = attach_auxiliary_inputs(auxiliary, sample, auxiliary_names)
             for name, asset in assets.items():
-                stage_auxiliary_input(settings.auxiliary_root, name, asset)
+                stage_auxiliary_input(settings.auxiliary_for(name), name, asset)
             sample.update(assets)
             sample["reference_order"] = auxiliary["samples"][sample["sample_key"]]["reference_order"]
         sample["seed"] = sample_seed(seed, sample["sample_key"])
@@ -320,7 +332,8 @@ def preview_run(settings, store, data):
             raise RunInputError("Selected model is not a registered preprocessor")
         if manifest["dataset_id"] != compatibility.get("dataset_id"):
             raise RunInputError("Selected preprocessor does not support this dataset")
-        if not condition or condition not in compatibility.get("supported_conditions", []):
+        if (not condition and not compatibility.get("condition_inputs")) or (
+                condition and condition not in compatibility.get("supported_conditions", [])):
             raise RunInputError("Selected preprocessor requires one explicitly selected supported degradation condition")
         verify_package(settings, preprocessor_package)
         preprocessor = {
@@ -330,6 +343,11 @@ def preview_run(settings, store, data):
             "dataset_id": compatibility["dataset_id"], "condition": condition,
             "input": compatibility["input"], "artifact": compatibility["artifact"],
         }
+        if compatibility.get("condition_inputs"):
+            choice = data.get("preprocessor_input", "auto")
+            if choice not in ["auto", *compatibility["inputs"]]:
+                raise RunInputError("Unsupported preprocessor input modality")
+            preprocessor.update(input=choice, artifact=None, condition_inputs=compatibility["condition_inputs"])
 
     capabilities = package["capabilities"]
     contexts = _compatible_contexts(capabilities, manifest)
@@ -348,6 +366,15 @@ def preview_run(settings, store, data):
         )
     else:
         raise RunInputError("selection_mode must be all or selected")
+    if preprocessor and preprocessor.get("condition_inputs"):
+        mapping = preprocessor["condition_inputs"]
+        conditions = {sample["condition"] for sample in samples}
+        if not conditions <= set(mapping):
+            raise RunInputError("Selected samples contain an unsupported degradation condition")
+        preprocessor["input_by_condition"] = {
+            key: mapping[key] if preprocessor["input"] == "auto" else preprocessor["input"]
+            for key in sorted(conditions)
+        }
     task_ids = [key for key in selected if METRICS[key].family in TASK_FAMILIES]
     task = next((family for family in available["protocol"]["allowed_metrics"]
                  if family in TASK_FAMILIES), None)
@@ -609,7 +636,10 @@ def create_app(settings=None):
             condition=snapshot["condition"], manifest_sha256=snapshot["manifest_sha256"],
             context=snapshot["context"], task_protocol=snapshot["task_protocol"],
             preprocessor=({"model_id": snapshot["preprocessor"]["model_id"],
-                           "condition": snapshot["preprocessor"]["condition"]}
+                           "condition": snapshot["preprocessor"]["condition"],
+                           **({"input": snapshot["preprocessor"]["input"],
+                               "input_by_condition": snapshot["preprocessor"]["input_by_condition"]}
+                              if "input_by_condition" in snapshot["preprocessor"] else {})}
                           if snapshot.get("preprocessor") else None),
             training=training_facts(snapshot),
             skipped_metrics=snapshot["skipped_metrics"],

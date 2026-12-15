@@ -77,9 +77,10 @@ def _model_outputs(settings, snapshot, attempt, staging):
         try:
             stage_sample(settings.data_root, sample, data)
             for name in auxiliary:
-                if settings.auxiliary_root is None:
-                    raise RunInputError(f"IVIF_AUX_ROOT is required for {name}")
-                stage_auxiliary_input(settings.auxiliary_root, name, sample[name], data)
+                root = settings.auxiliary_for(name)
+                if root is None:
+                    raise RunInputError(f"Auxiliary root is required for {name}")
+                stage_auxiliary_input(root, name, sample[name], data)
         except (OSError, ValueError) as error:
             outcomes[sample["sample_key"]] = {"error": str(error)}
             continue
@@ -103,21 +104,29 @@ def _model_outputs(settings, snapshot, attempt, staging):
             shutil.copytree(pre_directory, pre_copy, symlinks=True)
             if directory_digest(pre_copy) != pre_model["code_sha256"]:
                 raise RunInputError("Preprocessor package changed during staging")
-            transformed = infer_model(
-                pre_copy, pre_model["entry"], preprocessor["image"], data, pre_weight, attempt,
-                {"device": snapshot["device"], "seed": snapshot["seed"],
-                 "samples": [{key: value for key, value in sample.items() if key != "label"}
-                             for sample in verified],
-                 "artifacts": [preprocessor["artifact"]], "inputs": [preprocessor["input"]],
-                 "condition": preprocessor["condition"],
-                 "weight_sha256": pre_model["weight_sha256"]},
-            )
+            groups = {}
+            for sample in verified:
+                condition = sample["condition"] if "input_by_condition" in preprocessor else preprocessor["condition"]
+                modality = preprocessor.get("input_by_condition", {}).get(condition, preprocessor["input"])
+                groups.setdefault((condition, modality), []).append(sample)
+            transformed = []
+            for (condition, modality), group in groups.items():
+                artifact = "enhanced_" + modality
+                response = infer_model(
+                    pre_copy, pre_model["entry"], preprocessor["image"], data, pre_weight, attempt,
+                    {"device": snapshot["device"], "seed": snapshot["seed"],
+                     "samples": [{key: value for key, value in sample.items() if key != "label"}
+                                 for sample in group],
+                     "artifacts": [artifact], "inputs": [modality], "condition": condition,
+                     "weight_sha256": pre_model["weight_sha256"]},
+                )
+                transformed.extend((result, modality, artifact) for result in response["samples"])
         except (OSError, RunnerError, RunInputError) as error:
             outcomes.update({sample["sample_key"]: {"error": f"预处理失败：{error}"} for sample in verified})
             return outcomes, data, label_errors
 
         fusion_samples = []
-        for result in transformed["samples"]:
+        for result, modality, artifact in transformed:
             key = result["sample_key"]
             original = next(sample for sample in verified if sample["sample_key"] == key)
             prior = {"sample_key": key, "artifacts": dict(result.get("artifacts", {}))}
@@ -127,7 +136,7 @@ def _model_outputs(settings, snapshot, attempt, staging):
                 prior["error"] = f"预处理失败：{result['error']}"
                 outcomes[key] = prior
                 continue
-            enhanced_relative = prior["artifacts"].get(preprocessor["artifact"])
+            enhanced_relative = prior["artifacts"].get(artifact)
             if not enhanced_relative:
                 prior["error"] = "预处理器未生成声明的增强图像"
                 outcomes[key] = prior
@@ -138,8 +147,8 @@ def _model_outputs(settings, snapshot, attempt, staging):
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(enhanced, target)
             replacement = dict(original)
-            replacement[preprocessor["input"]] = {
-                **original[preprocessor["input"]],
+            replacement[modality] = {
+                **original[modality],
                 "path": f"preprocessed/{filename}", "sha256": file_digest(target),
             }
             fusion_samples.append(replacement)

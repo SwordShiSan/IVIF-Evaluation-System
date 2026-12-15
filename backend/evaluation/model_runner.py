@@ -25,7 +25,7 @@ from .hashing import file_digest
 
 
 MODEL_INPUTS = frozenset({"infrared", "visible"})
-AUXILIARY_INPUTS = frozenset({"inf_sam", "vis_sam"})
+AUXILIARY_INPUTS = frozenset({"inf_sam", "vis_sam", "segmif_mask"})
 DOWNSTREAM_ARTIFACTS = {"detection": "detections", "segmentation": "segmentation_mask"}
 MODEL_ARTIFACTS = {"fused_image": ("fused", ".png"), "detections": ("detections", ".json"),
                    "segmentation_mask": ("segmentation", ".png"),
@@ -207,23 +207,40 @@ def ai_sandbox_available() -> bool:
             return False
     if os.getenv("IVIF_AI_SANDBOX") != "bwrap":
         return False
-    command = ["bwrap", "--die-with-parent", "--unshare-all", "--unshare-user",
-               "--new-session", "--clearenv", "--setenv", "HOME", "/tmp",
-               "--setenv", "PATH", "/usr/bin", "--setenv", "PYTHONNOUSERSITE", "1",
-               "--ro-bind", "/usr", "/usr",
-               "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run"]
+    try:
+        command = _bubblewrap_base() + [sys.executable, "-B", "-c", "pass"]
+        subprocess.run(command, env={"PATH": "/usr/bin"}, capture_output=True, timeout=10, check=True)
+        return True
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def _bubblewrap_base():
+    # Older distributions lack --clearenv and may reject remounting the new root.
+    # The caller supplies an empty environment. The root is a private tmpfs and
+    # host paths are bound read-only unless explicitly supplied as output mounts.
+    command = [os.getenv("IVIF_BWRAP_PATH", "bwrap"), "--unshare-all", "--unshare-user",
+               "--die-with-parent", "--new-session", "--cap-drop", "ALL",
+               "--setenv", "HOME", "/tmp", "--setenv", "PATH", "/usr/bin",
+               "--setenv", "PYTHONNOUSERSITE", "1", "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
+               "--setenv", "OMP_NUM_THREADS", "4", "--setenv", "MKL_NUM_THREADS", "4",
+               "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run",
+               "--dir", "/ivif", "--ro-bind", "/usr", "/usr"]
     for path in ("/lib", "/lib64", "/etc/ld.so.cache"):
         if Path(path).exists():
             command.extend(["--ro-bind", path, path])
     prefix = Path(sys.prefix).resolve()
     if not prefix.is_relative_to(Path("/usr")):
         command.extend(["--ro-bind", str(prefix), str(prefix)])
-    command.extend(["--remount-ro", "/", sys.executable, "-B", "-c", "pass"])
-    try:
-        subprocess.run(command, capture_output=True, timeout=5, check=True)
-        return True
-    except (OSError, subprocess.SubprocessError):
-        return False
+    configured = os.getenv("IVIF_AI_RUNTIME_PATHS", "").split(os.pathsep)
+    paths = [Path(p).resolve(strict=True) for p in configured if p]
+    if paths:
+        if any(not p.is_dir() for p in paths):
+            raise ValueError("AI runtime paths must be directories")
+        for path in paths:
+            command.extend(["--ro-bind", str(path), str(path)])
+        command.extend(["--setenv", "PYTHONPATH", os.pathsep.join(map(str, paths))])
+    return command
 
 
 def _bind(source: Path, target: str, *, writable: bool = False) -> str:
@@ -239,19 +256,7 @@ def _bind(source: Path, target: str, *, writable: bool = False) -> str:
 def _bubblewrap_run(device, arguments, mounts, timeout):
     if sys.platform != "linux":
         raise RunnerError("Bubblewrap requires Linux")
-    command = ["bwrap", "--unshare-all", "--unshare-user", "--die-with-parent", "--new-session",
-               "--cap-drop", "ALL", "--clearenv", "--setenv", "HOME", "/tmp",
-               "--setenv", "PATH", "/usr/bin", "--setenv", "PYTHONNOUSERSITE", "1",
-               "--setenv", "PYTHONDONTWRITEBYTECODE", "1",
-               "--setenv", "OMP_NUM_THREADS", "4", "--setenv", "MKL_NUM_THREADS", "4",
-               "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--tmpfs", "/run",
-               "--dir", "/ivif", "--ro-bind", "/usr", "/usr"]
-    for name in ("/lib", "/lib64", "/etc/ld.so.cache"):
-        if Path(name).exists():
-            command.extend(["--ro-bind", name, name])
-    prefix = Path(sys.prefix).resolve()
-    if not prefix.is_relative_to(Path("/usr")):
-        command.extend(["--ro-bind", str(prefix), str(prefix)])
+    command = _bubblewrap_base()
     if device != "cpu":
         for path in sorted(Path("/dev").glob("nvidia*")):
             command.extend(["--dev-bind", str(path), str(path)])
@@ -260,10 +265,10 @@ def _bubblewrap_run(device, arguments, mounts, timeout):
         values = dict(part.split("=", 1) for part in parts if "=" in part)
         command.extend(["--ro-bind" if "readonly" in parts else "--bind",
                         values["source"], values["target"]])
-    command.extend(["--remount-ro", "/", "--chdir", "/ivif/model", sys.executable, *arguments])
+    command.extend(["--chdir", "/ivif/model", sys.executable, *arguments])
     try:
         with TemporaryFile() as errors:
-            process = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=errors,
+            process = subprocess.run(command, env={"PATH": "/usr/bin"}, stdout=subprocess.DEVNULL, stderr=errors,
                                      timeout=timeout, check=False)
             if process.returncode:
                 errors.seek(max(0, errors.tell() - 2400))

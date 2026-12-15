@@ -24,6 +24,13 @@ The workbench SHALL support a registered single-modality preprocessor as an opti
 - THEN the worker SHALL run the preprocessor before fusion, pass the enhanced visible image and original infrared image to fusion, and preserve both the enhanced and fused image assets
 - AND source-reference fusion metrics SHALL use the original visible and infrared assets
 
+#### Scenario: Select the infrared source for degradation preprocessing
+
+- GIVEN a preprocessor declares infrared and visible input contexts for a degradation dataset
+- WHEN the user selects automatic modality selection or explicitly selects a source modality
+- THEN the frozen run SHALL record the chosen modality and degradation prompt
+- AND the worker SHALL preserve the enhanced source and fused output while retaining original sources for reference metrics
+
 #### Scenario: Reject an unsupported degradation condition
 - GIVEN a preprocessor does not declare the selected dataset condition
 - WHEN a user requests a preview with that preprocessor
@@ -43,3 +50,23 @@ The workbench SHALL allow an operator to execute and report a complete published
 - WHEN the operator submits all test samples with the selected fusion and IQA metrics
 - THEN the result SHALL retain the frozen manifest digest and sample inventory
 - AND exported reports SHALL show the actual sample denominator, failures, and device throughput
+
+### Requirement: Bind SegMiF auxiliary inputs to published samples
+
+The workbench SHALL bind SegMiF Mask2 inputs to the published FMB and MSRS sample keys and verify their hashes and dimensions before inference.
+
+#### Scenario: Evaluate a published SegMiF version
+
+- GIVEN a compatible SegMiF checkpoint and the corresponding Mask2 manifest
+- WHEN a user previews or executes a published test sample
+- THEN the worker SHALL use the matching mask and reject missing or modified assets
+
+### Requirement: Publish BTIFD test pairs
+
+The workbench SHALL expose the 30 published BTIFD LWIR/VIS test pairs for fusion and IQA evaluation.
+
+#### Scenario: Evaluate the complete BTIFD test scope
+
+- GIVEN the published BTIFD test manifest
+- WHEN a user selects the complete test scope
+- THEN the worker SHALL evaluate the 30 paired samples and export per-sample metrics and images

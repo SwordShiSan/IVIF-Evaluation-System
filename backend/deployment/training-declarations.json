@@ -1,4 +1,12 @@
 {
+  "aff26f1924251614cd889e9f3546e27e1f65bcd56a5ad6b482f98e4f182693c1": {
+    "status": "declared", "role": "fusion", "input_domain": "source_pair",
+    "datasets": [{ "dataset_id": "ddl-12", "task": "image_fusion" }]
+  },
+  "0e941aa6f57456d2e8a514d85b1e27ee3c54fd053a2dc9a7343613573597d36f": {
+    "status": "unknown", "role": "fusion", "input_domain": "source_pair",
+    "evaluation_profile": "generalization", "datasets": []
+  },
   "0d31fa0f1f3b7fa3a4c62a8f7bdc2235dd0758467c3ef25ba2bb4fcf6f50e994": {
     "status": "declared",
     "role": "fusion",
