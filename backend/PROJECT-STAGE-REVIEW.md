@@ -26,7 +26,7 @@
 | 3 · MTFusion 原生任务 | 已完成 | M3FD 原生检测、FMB 原生分割使用真实 SAM 输入并与参考实现核对；AI 自动导入本身暂缓。 |
 | 4 · YOLO/SegFormer 级联 | 已完成 | M3FD YOLO、FMB/MSRS SegFormer 作为融合图下游基准；类别协议固定。LLVIP 不启用检测，人群计数不实现。 |
 | 5 · 可视化和导出 | 主功能已完成 | 指标与逐类表、混淆矩阵、分布/小提琴图、检测/分割叠加图、CSV、HTML 和证据 ZIP 已实现。本轮实查检测包含检测 JSON/框叠加，分割包含 ID 掩码/彩色预测与真值/分割叠加。 |
-| 6 · 全量运行与恢复 | 部分完成，等待 FLC-Rural 终态 | M3FD、FMB、MSRS、LLVIP、DDL-12 既有标准范围和恢复演练有记录；同一 FLC 样本 CPU/GPU 对照已量化（18/18，最大绝对差 0.0036239624）。FLC-Rural 修复后 CPU 整集 run `f668d2b24f1c48bfa63ff82a3df27431`，终态以[详细记录](ALGORITHM-AND-DATASET-CLOSEOUT.md)为准。 |
+| 6 · 全量运行与恢复 | 按当前验收范围收尾，FLC-Rural 整集跳过 | M3FD、FMB、MSRS、LLVIP、DDL-12 既有标准范围和恢复演练有记录；FLC 同图 CPU/GPU 对照 18/18，最大绝对差 0.0036239624。FLC 修复后 4 张 CPU 样本 72/72 成功，整集按用户决定取消，完整吞吐尚未测得。 |
 | 7 · 部署与校园访问 | Chrome 认证和目录 smoke 已完成；Edge 人工检查保留 | Waitress/Supervisor 在 10343、10354、10358 部署，三条 SSH 隧道和 headless Chrome 真实访问通过；首页、三节点设备 API、11 个数据集、20 个模型包均正常，未再出现登录弹窗或 node token 错误。Edge 人工目视与新用户易用性观察尚未做。 |
 
 ## 当前算法、训练来源和协议边界
@@ -78,10 +78,10 @@
 **阻塞或待验收：**
 
 - 10343 的 AI 生成包隔离执行受系统限制。10354 和 10358 已通过隔离推理验证。三节点 DeepSeek 均返回 402，需充值后复验在线能力。
-- FLC-Rural 最新全量 CPU run `13f9079c41214b3bab9808dcb5c6cc08` 正在验收，结果以[详细记录](ALGORITHM-AND-DATASET-CLOSEOUT.md)为准。
+- FLC-Rural 全量 CPU 按用户决定跳过，run `f668d2b24f1c48bfa63ff82a3df27431` 已取消。已保留小批次通过和先前失败审计，见[详细记录](ALGORITHM-AND-DATASET-CLOSEOUT.md)。
 - 三位新用户无指导易用性观察尚未做。
 - headless Chrome 已经通过真实校园 SSH 隧道验收；仍未做 Edge 人工目视检查和三名新用户无指导观察。
 
 **用户确认保留但当前不实现：**聊天式 AI 评测、MTFusion AI 自动导入、人群计数、单条任务跨服务器切片。每次评测仍由用户选择算法和数据集；独立运行任务可并发调度。
 
-**测试记录：**本轮后端全量回归 205 项通过；前端 `fleet-token-refresh` 回归和 Vite 构建通过；OpenSpec 变更校验通过；三节点 ready 和 catalog 摘要一致。Git diff 检查和仓库临时部署文件清理已完成，FLC-Rural 整集任务仍在后台计算。
+**测试记录：**本轮后端全量回归 211 项通过；前端 `fleet-token-refresh` 回归和 Vite 构建通过；OpenSpec 变更校验通过；三节点 ready 和目录接口已复核。FLC-Rural 整集任务已取消，临时输入已清理。

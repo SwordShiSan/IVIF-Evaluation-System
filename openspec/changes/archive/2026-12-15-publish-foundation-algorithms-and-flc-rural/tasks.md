@@ -11,7 +11,7 @@
 - [x] 2.1a 使用作者 `Mask2_fmb`、`Mask2_msrs` 按发布测试键绑定并校验摘要，分别发布 SegMiF 权重并通过真实样本验收。
 - [x] 2.2 发布 MMIF-CDDFuse 的 M3FD/FMB/MSRS 权重版本；复用 SHA 相同的正式适配并退役重复 AI 导入版本。
 - [x] 2.3 发布 MMIF-EMMA、ReCoNet、Text-IF；AdaFusion3 复用 AdaFusion。
-- [x] 2.4 为所有可运行候选执行真实 test/val 样本推理及融合/IQA smoke；SegMiF 失败原因记录在 `backend/ALGORITHM-AND-DATASET-CLOSEOUT.md`。
+- [x] 2.4 为已发布候选执行真实 test/val 样本推理及融合/IQA smoke；SegMiF 的真实 Mask2 输入验收见 `backend/ALGORITHM-AND-DATASET-CLOSEOUT.md`。
 
 ## 3. DFPIR 可选预处理
 
@@ -23,10 +23,10 @@
 
 ## 4. 全量测试集验收
 
-- [ ] 4.1 FLC-Rural test 4,173 张在 10354 CPU 上以修复后的 worker 重跑，run `f668d2b24f1c48bfa63ff82a3df27431`。终态后核验逐样本分母、结果行和失败原因。
-- [ ] 4.2 记录完整 CPU 全范围吞吐和总耗时；当前只测得融合图生成阶段约 3.1 samples/s，最终全流程耗时待回填。
+- [x] 4.1 FLC-Rural 全量验收按用户决定跳过。先前部分结果缺少发布文件已作废；修复后 4 张测试图 CPU 72/72 成功，整集 run `f668d2b24f1c48bfa63ff82a3df27431` 已取消并清理临时输入。
+- [x] 4.2 记录验收边界：未获得完整 CPU 全范围吞吐和总耗时，保留同图 CPU/GPU 对照及小批次结果。
 - [x] 4.3 对同一冻结样本执行 CPU/GPU 对照：融合 PNG SHA 相同，18 项成功，最大绝对指标差 `0.00362396240234375`。
-- [x] 4.4 完成收尾说明、后端回归、前端 token 回归与生产构建、OpenSpec 校验、三节点 readiness/catalog 摘要复核；headless Chrome 经三条真实 SSH 隧道确认首页、20 个模型、11 个数据集和设备状态均可加载。Edge 人工目视和新用户易用性观察作为独立保留项。
+- [x] 4.4 完成收尾说明、后端回归、前端 token 回归与生产构建、OpenSpec 校验、三节点 readiness/catalog 摘要复核；headless Chrome 经三条真实 SSH 隧道完成此前页面验收，本轮三节点 Web API 复核 12 个数据集。Edge 人工目视和新用户易用性观察作为独立保留项。
 - [x] 4.5 发布 BTIFD 官方 30 对测试图，完成生产整集 540 条指标和 CSV 下载验证；KAIST 按容量要求跳过。
 - [x] 4.6 分节点验证 AI 生成包隔离执行，记录 10343 的限制及三节点 DeepSeek 402 余额错误。
 - [x] 4.7 修复长任务临时目录清理与结果发布风险，核验 4 张 FLC-Rural 测试图的 72 条指标及导出。

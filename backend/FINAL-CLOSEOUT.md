@@ -12,7 +12,7 @@
 
 - BTIFD 全集 run `f3c34ddc604f43bbaaeff75bc0f6e9d5` 在 10358 `cuda:0` 完成 30 张融合图和 540/540 条指标。已核对产物摘要和 Web CSV 下载。
 - SegMiF-FMB、SegMiF-MSRS 及 DFPIR 红外、可见光均有真实样本 worker 验收。三个节点的网页、数据列表和 SegMiF/DFPIR 预检均已通过。
-- FLC-Rural 4,173 张测试图 CPU 整集修复后由 run `f668d2b24f1c48bfa63ff82a3df27431` 在 10354 执行。此前运行产物丢失已作废，修复后的 4 张样本 72/72 成功。终态及逐指标分母见[详细记录](ALGORITHM-AND-DATASET-CLOSEOUT.md)。
+- FLC-Rural 整集 CPU 验收在多次未完成后按用户决定跳过，run `f668d2b24f1c48bfa63ff82a3df27431` 已取消并清理临时输入。修复后的 4 张测试图 72/72 成功，数据集继续保留供选择。整集吞吐和成功率尚未验收，见[详细记录](ALGORITHM-AND-DATASET-CLOSEOUT.md)。
 - 10354、10358 的 AI 生成模型通过隔离执行及 ReCoNet 样本验证。10343 的用户命名空间受限，无法通过隔离检查。三节点 DeepSeek 请求均返回 402，账户余额不足，需充值后继续验证在线 AI 导入和分析。
 - 已有 FLC-Rural 同图 CPU/GPU 对照的 18 项均成功，深度 IQA 最大绝对差为 `0.00362396240234375`。该结果仅代表所测样本和设备。
 - 用户将自行进行最终人工验收。三名新用户无指导易用性观察尚未开展。
