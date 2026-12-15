@@ -348,7 +348,7 @@ class RunTests(unittest.TestCase):
         self.assertTrue(stale_token)
         self.expire(run_id)
         retry_script = textwrap.dedent("""
-            import json, sys
+            import json, sys, os, time
             from pathlib import Path
             from evaluation.run_inputs import Settings
             from evaluation.run_store import RunStore
@@ -357,7 +357,9 @@ class RunTests(unittest.TestCase):
             settings = Settings(state.parent / \"data\", state.parent / \"catalog\",
                                 state.parent / \"models\", state, state.parent / \"cache\")
             store = RunStore(state / \"runs.sqlite3\")
-            removed = cleanup_stale_attempts(settings, store)
+            scratch = state / \"runs\" / (\".\" + sys.argv[3] + \"-interrupted\")
+            os.utime(scratch, (time.time() - 90000, time.time() - 90000))
+            assert not cleanup_stale_attempts(settings, store)  # Expired RUNNING is still protected.
             run = store.claim(\"restarted-worker\", lease_seconds=30, max_attempts=2)
             assert run is not None and run[\"attempt_count\"] == 2
             output = state / \"runs\" / (run[\"id\"] + \".attempt-2\")
@@ -369,9 +371,10 @@ class RunTests(unittest.TestCase):
             assert store.set_progress(run[\"id\"], run[\"lease_token\"], progress)
             result = {\"output_directory\": \"runs/\" + output.name, \"csv\": [\"samples.csv\"]}
             assert store.finish(run[\"id\"], run[\"lease_token\"], \"SUCCEEDED\", result)
+            removed = cleanup_stale_attempts(settings, store)
             print(json.dumps({\"removed\": removed, \"output\": result[\"output_directory\"]}))
         """)
-        retried = subprocess.run([sys.executable, "-c", retry_script, state, stale_token], cwd=child_cwd,
+        retried = subprocess.run([sys.executable, "-c", retry_script, state, stale_token, run_id], cwd=child_cwd,
                                  capture_output=True, text=True, check=True)
         response = json.loads(retried.stdout.strip())
         self.assertIn(f".{run_id}-interrupted", response["removed"])
@@ -534,6 +537,8 @@ class RunTests(unittest.TestCase):
         stale = run_root / f".{'b' * 32}-old"
         active = self.store.claim("active", lease_seconds=30, max_attempts=2)
         stale.mkdir()
+        import os, time
+        os.utime(stale, (time.time() - 90000, time.time() - 90000))
         live = run_root / f".{run_id}-active"
         live.mkdir()
         removed = cleanup_stale_attempts(self.settings, self.store)

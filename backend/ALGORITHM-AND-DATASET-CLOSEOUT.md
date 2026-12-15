@@ -79,7 +79,9 @@ KAIST 约 36 GB 的全量包按要求跳过。BTIFD 官方 v2 包中的 30 对�
 
 ## FLC-Rural 全量 CPU 与设备差异
 
-FLC-Rural 全量任务：原 run `acbdf5ed694a4664b339948a01220916` 达到 8 小时 worker 超时。将 CPU worker 超时上限调至 48 小时后，以相同冻结数据、Pixel average 和 18 项指标重新提交 `13f9079c41214b3bab9808dcb5c6cc08`。范围为 10354 CPU 上 test 4,173 张，理论 75,114 行，清单 SHA-256 `84c0127d86a007932b2d4559010e31e4523ddc3dc4caab336d43a4beb7c47b82`。任务仍在运行时不宣称整集成功。实时审计结果位于 NAS `deployment/acceptance/flc-rural-20261215/production-audit.json`。
+FLC-Rural 全量任务最初 run `acbdf5ed694a4664b339948a01220916` 达到 8 小时 worker 超时。延长上限后的 `13f9079c41214b3bab9808dcb5c6cc08` 得到 52,112 条成功、23,002 条失败，但发布目录为空，结果已作废并保留原计数。清理逻辑存在将过期租约视为可删除运行目录的风险，现改为保护所有 RUNNING/QUEUED 目录，增加孤立目录保留期，且将结果写到独立于临时输入的目录并核验文件。无法从已丢失的 CSV 确认每条失败的具体原因。
+
+修复后 4 张真实测试图 CPU 全指标 run `cdc91af5ac434e86b6393705daacdd79` 得到 72/72 成功且产物可读。现以相同冻结数据、Pixel average 和 18 项指标提交整集 `f668d2b24f1c48bfa63ff82a3df27431`，范围为 10354 CPU 上 test 4,173 张，理论 75,114 行，清单 SHA-256 `84c0127d86a007932b2d4559010e31e4523ddc3dc4caab336d43a4beb7c47b82`。任务终态与逐指标摘要以 NAS `deployment/acceptance/flc-rural-20261215/production-audit.json` 为准。
 
 同一冻结样本 `flc-rural/.../test/s15_000001` 在 10343 分别用 `cuda:0` 与 CPU 实跑 18 项：GPU run `0739325c951748e7a3eb0e0496191aff`，CPU run `8339302a201d46128efcc7ffdadf17fc`。两份 RGB 融合 PNG SHA-256 均为 `b9662da78bdc9850a4a2cf634e448dbe9f2dee20d159312ebd6a2d675b686c62`；18 项均成功，传统融合指标差值为 0，深度 IQA 最大绝对差 `0.00362396240234375`（MUSIQ）。这是单样本同图设备比较，不代表所有硬件型号差异上界。
 

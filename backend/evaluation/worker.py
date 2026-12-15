@@ -19,6 +19,8 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from uuid import uuid4
 
+from sqlalchemy import select
+
 from .api import library_versions
 from .auxiliary_assets import stage_auxiliary_input
 from .datasets import _write_json
@@ -31,6 +33,8 @@ from .run_store import RunStore, runs
 from .task_metrics import (
     detection_matches, detection_summary, read_reference_yolo_targets, segmentation_confusion, segmentation_summary,
 )
+
+_last_cleanup = float("-inf")
 
 
 SAMPLE_COLUMNS = (
@@ -453,7 +457,9 @@ def evaluate(settings, run, progress=None):
 
     with TemporaryDirectory(prefix=f".{run['id']}-", dir=root) as temp:
         staging = Path(temp)
-        attempt = staging / "publish"
+        # Keep published files outside the disposable input tree. The database
+        # exposes this attempt only after validation and lease-fenced finish.
+        attempt = destination
         attempt.mkdir()
         _write_json(attempt / "config.json", snapshot)
         report("input_validation", "核对并准备输入")
@@ -508,7 +514,16 @@ def evaluate(settings, run, progress=None):
                 details.writerows(rows)
                 totals.update(row["status"] for row in rows)
         report("publishing", "校验并发布结果")
-        attempt.rename(destination)
+    # Network filesystems can expose a directory before its contents. Never
+    # publish a successful record pointing at an empty or incomplete result.
+    for name in ("config.json", "samples.csv", "summary.csv", "artifacts.json"):
+        path = destination / name
+        if not path.is_file() or path.stat().st_size == 0:
+            raise RunInputError(f"Published result is missing or empty: {name}")
+    for outcome in artifact_index.values():
+        for artifact in outcome["artifacts"].values():
+            if not (destination / artifact["path"]).is_file():
+                raise RunInputError(f"Published artifact is missing: {artifact['path']}")
     successful = sum(totals[status] for status in SUCCESS)
     status = "SUCCEEDED" if successful == totals.total() else "PARTIAL" if successful else "FAILED"
     return status, {
@@ -538,21 +553,32 @@ def _claim(settings, store, device=None):
 
 
 def cleanup_stale_attempts(settings, store):
-    """Remove only per-run scratch directories whose database lease is no longer live."""
+    """Remove old orphaned scratch only after its run has become terminal.
+
+    A lease may expire temporarily during I/O or a heartbeat delay. A RUNNING
+    record must never be treated as permission to delete its working directory.
+    A grace period also protects a newly created directory from a stale DB read.
+    """
     root = (settings.state_root / "runs").resolve()
     root.mkdir(parents=True, exist_ok=True)
     with store.engine.connect() as connection:
-        records = {row["id"]: dict(row) for row in connection.execute(runs.select()).mappings()}
-    now_value = datetime.now(timezone.utc).isoformat()
+        records = dict(connection.execute(select(runs.c.id, runs.c.status)).all())
+    cutoff = time.time() - 24 * 60 * 60
+
+    def removable(path, run_id):
+        if records.get(run_id) in ("RUNNING", "QUEUED"):
+            return False
+        try:
+            return path.stat().st_mtime < cutoff
+        except FileNotFoundError:
+            return False
+
     removed = []
     for path in root.iterdir():
         if re.fullmatch(r"\.[a-f0-9]{32}-.+", path.name) is None or not path.is_dir() or path.is_symlink():
             continue
         run_id = path.name[1:33]
-        record = records.get(run_id)
-        lease = record.get("lease_expires_at") if record else None
-        live = record and record["status"] == "RUNNING" and lease and lease >= now_value
-        if live:
+        if not removable(path, run_id):
             continue
         if path.resolve().parent != root:
             continue
@@ -565,10 +591,7 @@ def cleanup_stale_attempts(settings, store):
             if path.suffix not in {".json", ".result.json"} or path.is_symlink() or not path.is_file():
                 continue
             run_id = path.name[:32]
-            record = records.get(run_id)
-            lease = record.get("lease_expires_at") if record else None
-            live = record and record["status"] == "RUNNING" and lease and lease >= now_value
-            if not live and path.resolve().parent == control:
+            if removable(path, run_id) and path.resolve().parent == control:
                 path.unlink(missing_ok=True)
     return removed
 
@@ -629,7 +652,10 @@ def _attempt_child(configuration_path):
 def supervised_work_once(settings, store, *, device=None):
     """Run a lease-fenced attempt in a child process the supervisor can terminate."""
     lease_seconds, max_attempts, timeout_seconds = _lease_options()
-    cleanup_stale_attempts(settings, store)
+    global _last_cleanup
+    if time.monotonic() - _last_cleanup > 600:
+        cleanup_stale_attempts(settings, store)
+        _last_cleanup = time.monotonic()
     if device and device.startswith("cuda:"):
         queued = store.device_queue_counts().get(device, {}).get("queued_runs", 0)
         if not queued:

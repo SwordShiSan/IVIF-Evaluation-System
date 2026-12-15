@@ -26,7 +26,7 @@
 | 3 · MTFusion 原生任务 | 已完成 | M3FD 原生检测、FMB 原生分割使用真实 SAM 输入并与参考实现核对；AI 自动导入本身暂缓。 |
 | 4 · YOLO/SegFormer 级联 | 已完成 | M3FD YOLO、FMB/MSRS SegFormer 作为融合图下游基准；类别协议固定。LLVIP 不启用检测，人群计数不实现。 |
 | 5 · 可视化和导出 | 主功能已完成 | 指标与逐类表、混淆矩阵、分布/小提琴图、检测/分割叠加图、CSV、HTML 和证据 ZIP 已实现。本轮实查检测包含检测 JSON/框叠加，分割包含 ID 掩码/彩色预测与真值/分割叠加。 |
-| 6 · 全量运行与恢复 | 部分完成，等待 FLC-Rural 终态 | M3FD、FMB、MSRS、LLVIP、DDL-12 既有标准范围和恢复演练有记录；同一 FLC 样本 CPU/GPU 对照已量化（18/18，最大绝对差 0.0036239624）。FLC-Rural 最新 CPU 整集 run `13f9079c41214b3bab9808dcb5c6cc08`，终态以[详细记录](ALGORITHM-AND-DATASET-CLOSEOUT.md)为准。 |
+| 6 · 全量运行与恢复 | 部分完成，等待 FLC-Rural 终态 | M3FD、FMB、MSRS、LLVIP、DDL-12 既有标准范围和恢复演练有记录；同一 FLC 样本 CPU/GPU 对照已量化（18/18，最大绝对差 0.0036239624）。FLC-Rural 修复后 CPU 整集 run `f668d2b24f1c48bfa63ff82a3df27431`，终态以[详细记录](ALGORITHM-AND-DATASET-CLOSEOUT.md)为准。 |
 | 7 · 部署与校园访问 | Chrome 认证和目录 smoke 已完成；Edge 人工检查保留 | Waitress/Supervisor 在 10343、10354、10358 部署，三条 SSH 隧道和 headless Chrome 真实访问通过；首页、三节点设备 API、11 个数据集、20 个模型包均正常，未再出现登录弹窗或 node token 错误。Edge 人工目视与新用户易用性观察尚未做。 |
 
 ## 当前算法、训练来源和协议边界
