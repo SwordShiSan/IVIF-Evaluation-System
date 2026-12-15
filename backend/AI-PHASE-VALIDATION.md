@@ -156,3 +156,4 @@ DeepSeek 导入 smoke 中 5 个范围共 156 条融合/IQA 指标全部为 `ok`�
 - 10358 在独立验收库通过 DeepSeek/LangGraph 重新导入 ReCoNet，任务 `7ef9e6c9827b4102a35924ff0dcdfea1` 首轮成功，M3FD val `00048` 的 EN 试跑成功。模型只登记在验收库，未加入生产算法列表。报告保存在 NAS `deployment/validation/deepseek-recheck-20261215-305ee928/report.json`。
 - 首次验收启动误用了用户目录的旧 NumPy。禁用用户包后，下一次候选暴露 Kornia 缺失。已将 `kornia==0.6.12` 安装到项目 NAS 的 `.environment/ai-runtime/kornia-0.6.12`，通过 `IVIF_AI_RUNTIME_PATHS` 只读提供给隔离进程，随后验收成功。部署脚本在该目录存在且未指定自定义路径时自动启用它。安装时使用项目 Python，执行 `python -m pip install --no-deps --no-cache-dir --target <该目录> -r backend/requirements-ai-runtime.txt`，并将 `TMPDIR` 指向项目 NAS 临时目录。
 - 10343 没有可用的 Bubblewrap，`unshare -Ur` 的 uid 映射被系统拒绝，Docker socket 也无访问权限。该节点继续支持可信预置算法；AI 生成代码隔离运行仍需管理员开放用户命名空间并安装 Bubblewrap，或提供受支持的 Docker 权限。10354、10358 的隔离检查通过。
+- 本次提交包含自动启用 Kornia 的部署脚本。发布上传时三节点 SSH 均在密钥交换前被关闭，线上仍运行原版本。Kornia 已安装在共享 NAS，独立验收显式设置了运行路径；恢复 SSH 后需切换发布版本并重启服务，才能让生产导入自动使用该路径。
