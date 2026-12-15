@@ -66,6 +66,11 @@ case "${1:-status}" in
     export IVIF_STATE_ROOT="$runtime/state" IVIF_SQLITE_JOURNAL_MODE=DELETE
     export IVIF_GPU_EXCLUDED_UUIDS="${default_excluded_uuids}${default_excluded_uuids:+,}${IVIF_GPU_EXCLUDED_UUIDS:-}"
     export IVIF_RUNNER_MODE=trusted-local IVIF_AI_SANDBOX=bwrap
+    # Optional, pinned read-only runtime for algorithms that import Kornia.
+    # Bubblewrap exposes only these explicitly configured directories.
+    if [[ -z "${IVIF_AI_RUNTIME_PATHS:-}" && -d "$root/.environment/ai-runtime/kornia-0.6.12/kornia" ]]; then
+      export IVIF_AI_RUNTIME_PATHS="$root/.environment/ai-runtime/kornia-0.6.12"
+    fi
     export IVIF_IQA_CACHE="$root/.environment/cache/pyiqa"
     export TMPDIR="$runtime/tmp" TEMP="$runtime/tmp" TMP="$runtime/tmp" SQLITE_TMPDIR="$runtime/tmp"
     export XDG_CACHE_HOME="$root/.environment/cache" TORCH_HOME="$root/.environment/cache/torch"

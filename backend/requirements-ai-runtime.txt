@@ -1,0 +1,2 @@
+# Optional generated-adapter dependency. Torch and packaging are provided by the project runtime.
+kornia==0.6.12

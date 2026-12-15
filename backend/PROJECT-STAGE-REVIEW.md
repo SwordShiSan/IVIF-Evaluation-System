@@ -7,7 +7,7 @@
 
 系统主链路已从算法登记、数据清单选择、预检、worker 推理、融合/IQA/检测/分割，延伸到图像可视化和 CSV/HTML/ZIP 导出；算法训练来源仅作说明，不阻止评测。三台服务器均部署服务和 worker，共用 NAS 数据、模型和运行资产。当前生产目录包含 12 个测试用途数据集和 12,876 个部署样本。
 
-本轮完成 SegMiF 的真实 Mask2 输入接入、DFPIR 双模态增强及 BTIFD 整集验收。10354 和 10358 支持 AI 生成模型隔离运行，10343 的系统限制仍阻止隔离。DeepSeek 三节点均返回 402，需充值后复验在线 AI 功能。FLC-Rural 全量 CPU 终态见[详细记录](ALGORITHM-AND-DATASET-CLOSEOUT.md)。三名新用户可用性观察和 Edge 人工目视未做。
+本轮完成 SegMiF 的真实 Mask2 输入接入、DFPIR 双模态增强及 BTIFD 整集验收。10354 和 10358 支持 AI 生成模型隔离运行，10343 的系统限制仍阻止隔离。余额恢复后 DeepSeek 在线分析和 10358 的 AI 导入复验通过。FLC-Rural 全量 CPU 终态见[详细记录](ALGORITHM-AND-DATASET-CLOSEOUT.md)。三名新用户可用性观察和 Edge 人工目视未做。
 
 ## 三条后续建设方向
 
@@ -77,7 +77,7 @@
 
 **阻塞或待验收：**
 
-- 10343 的 AI 生成包隔离执行受系统限制。10354 和 10358 已通过隔离推理验证。三节点 DeepSeek 均返回 402，需充值后复验在线能力。
+- 10343 的 AI 生成包隔离执行受系统限制。10354 和 10358 已通过隔离推理验证。余额恢复后在线分析和 10358 的真实 AI 导入已通过，见[AI 复验记录](AI-PHASE-VALIDATION.md)。
 - FLC-Rural 全量 CPU 按用户决定跳过，run `f668d2b24f1c48bfa63ff82a3df27431` 已取消。已保留小批次通过和先前失败审计，见[详细记录](ALGORITHM-AND-DATASET-CLOSEOUT.md)。
 - 三位新用户无指导易用性观察尚未做。
 - headless Chrome 已经通过真实校园 SSH 隧道验收；仍未做 Edge 人工目视检查和三名新用户无指导观察。

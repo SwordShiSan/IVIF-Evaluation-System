@@ -150,3 +150,9 @@ DeepSeek 导入 smoke 中 5 个范围共 156 条融合/IQA 指标全部为 `ok`�
 ### 2026-12-14 范围澄清
 
 本节所称“MTFusion 的 SAM/检测/分割专项验收”指 **AI 自动生成 MTFusion 适配器**，仍按用户要求暂缓。MTFusion 作为预置原生模型的真实 SAM 检测与分割评测已在后续第三阶段完成，三节点当前 CPU 预检也通过；证据见[第三阶段验收](STAGE3-VALIDATION.md)及[最终收尾记录](FINAL-CLOSEOUT.md)。这不改变第一阶段的聊天式评测、AI 生成 MTFusion 适配器和其他未验收项目的保留状态。
+### 2026-12-15：余额恢复后的在线复验
+
+- 10343、10354 的 DeepSeek `deepseek-flash` 请求返回有效 JSON。10358 通过生产工作台对已有 AdaFusion 和 Pixel average 的 FMB 运行发起对比分析，任务 `aae4eb2c47e152e6fa59cf150edf617510209cf565f19b773693f43e10830585` 成功，包含 61 条证据，JSON 和 HTML 导出均通过。
+- 10358 在独立验收库通过 DeepSeek/LangGraph 重新导入 ReCoNet，任务 `7ef9e6c9827b4102a35924ff0dcdfea1` 首轮成功，M3FD val `00048` 的 EN 试跑成功。模型只登记在验收库，未加入生产算法列表。报告保存在 NAS `deployment/validation/deepseek-recheck-20261215-305ee928/report.json`。
+- 首次验收启动误用了用户目录的旧 NumPy。禁用用户包后，下一次候选暴露 Kornia 缺失。已将 `kornia==0.6.12` 安装到项目 NAS 的 `.environment/ai-runtime/kornia-0.6.12`，通过 `IVIF_AI_RUNTIME_PATHS` 只读提供给隔离进程，随后验收成功。部署脚本在该目录存在且未指定自定义路径时自动启用它。安装时使用项目 Python，执行 `python -m pip install --no-deps --no-cache-dir --target <该目录> -r backend/requirements-ai-runtime.txt`，并将 `TMPDIR` 指向项目 NAS 临时目录。
+- 10343 没有可用的 Bubblewrap，`unshare -Ur` 的 uid 映射被系统拒绝，Docker socket 也无访问权限。该节点继续支持可信预置算法；AI 生成代码隔离运行仍需管理员开放用户命名空间并安装 Bubblewrap，或提供受支持的 Docker 权限。10354、10358 的隔离检查通过。
