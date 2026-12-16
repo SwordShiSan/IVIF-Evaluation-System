@@ -4,6 +4,7 @@
 
 - [backend](backend/README.md) 包含数据登记、模型评测 API、worker 和测试说明。
 - [工作台使用说明](backend/USER-GUIDE.md) 记录模型登记、数据选择、设备、结果查阅和导出流程。
+- [系统技术说明](backend/SYSTEM-TECHNICAL-DESCRIPTION.md) 说明需求、架构、技术栈、模块、评测流程、指标协议和验收边界。
 - 算法和数据集扩展入口、暂存目录约束及发布口径见 [目录管理说明](backend/USER-GUIDE.md#算法与数据集目录管理)。
 - 新增数据候选、官方来源和许可/谱系核验项见 [数据集候选登记表](backend/DATASET-CANDIDATE-REGISTER.md)。
 - [资产目录与数据导入验收记录](backend/ASSET-CATALOG-ACCEPTANCE.md) 记录目录管理实现、TNO/VIFB 本地真实评测、环境限制和未完成项。
