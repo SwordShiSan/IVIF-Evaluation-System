@@ -1,10 +1,12 @@
 # IVIF-Evaluation-System
 
-红外与可见光图像融合评测系统。后端登记 M3FD、LLVIP、FMB、MSRS 和 DDL-12，执行融合、IQA、原生及级联下游评测。网页工作台提供预检、运行查看、证据对比和离线报告。
+红外与可见光图像融合评测系统。后端管理测试数据与模型版本，执行融合、IQA、原生及级联下游评测。网页工作台提供多节点预检、运行查看、任务图像、证据对比和离线报告。
 
 - [backend](backend/README.md) 包含数据登记、模型评测 API、worker 和测试说明。
 - [工作台使用说明](backend/USER-GUIDE.md) 记录模型登记、数据选择、设备、结果查阅和导出流程。
 - [系统技术说明](backend/SYSTEM-TECHNICAL-DESCRIPTION.md) 说明需求、架构、技术栈、模块、评测流程、指标协议和验收边界。
+- [系统开发与运行参考](backend/SYSTEM-DEVELOPER-REFERENCE.md) 展开接口契约、数据流、图表口径、报告限制、部署和排障。
+- [评测可视化与报告](backend/VISUALIZATION-AND-REPORTS.md) 说明交互图、SVG/PNG、离线 HTML、PDF、ZIP 和三节点验收。
 - 算法和数据集扩展入口、暂存目录约束及发布口径见 [目录管理说明](backend/USER-GUIDE.md#算法与数据集目录管理)。
 - 新增数据候选、官方来源和许可/谱系核验项见 [数据集候选登记表](backend/DATASET-CANDIDATE-REGISTER.md)。
 - [资产目录与数据导入验收记录](backend/ASSET-CATALOG-ACCEPTANCE.md) 记录目录管理实现、TNO/VIFB 本地真实评测、环境限制和未完成项。

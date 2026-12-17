@@ -2,7 +2,9 @@
 
 **文档用途**：说明系统的需求范围、整体架构、技术栈、主要模块、执行流程、评价协议、部署形态和当前验收边界，供使用者、维护者和后续开发人员查阅。
 
-**核对基线**：仓库提交 `ea10a2c3e0c2ee3b6529352708128d9bb452ff04`。代码于 2026-12-16 核查，服务器运行、算法与数据集数量以及 DeepSeek 实测记录以 2026-12-15 的线上复核为准。论文算法源代码、实际权重、数据集和运行结果存放在授权 NAS 项目目录，不随 Git 仓库发布。
+**核对基线**：2026-12-17，评测代码提交 `415a051b4fc681130f1b96af26303833a726909c`，部署记录提交 `4d7182e`。算法、数据集和 DeepSeek 的专项验收以各验收文档记录为准。论文算法源代码、实际权重、数据集和运行结果存放在授权 NAS 项目目录，不随 Git 仓库发布。
+
+本文从系统边界和评测流程开始。接口示例、数据流、图表口径、报告格式、部署验证与排障细节见[系统开发与运行参考](SYSTEM-DEVELOPER-REFERENCE.md)。快速操作见[工作台使用说明](USER-GUIDE.md)，可视化专题见[评测可视化与报告](VISUALIZATION-AND-REPORTS.md)。
 
 ## 1. 系统概览
 
@@ -46,6 +48,7 @@ flowchart LR
     D2[(10354 SQLite 状态库)]
     D3[(10358 SQLite 状态库)]
     AI[DeepSeek API]
+    V[可视化与报告<br/>Vega-Lite / HTML / PDF / ZIP]
 
     U --> T --> P
     U -->|节点令牌和直连请求| N1
@@ -60,6 +63,10 @@ flowchart LR
     N1 -->|AI 导入/分析任务| AI
     N2 -->|AI 导入/分析任务| AI
     N3 -->|AI 导入/分析任务| AI
+    P --> V
+    V --> NAS
+    N1 --> V
+    N2 --> V
 ```
 
 网页工作台从主节点读取节点配置，为跨节点 API 请求申请短时、绑定节点和浏览器来源的令牌。浏览器分别轮询各节点设备状态。目录摘要不一致时，浏览器从主节点读取目录快照，再提交到其他节点同步。因此评测节点之间没有服务端互相调度任务的调用链。
@@ -93,7 +100,8 @@ flowchart LR
 | 层次 | 技术 | 用途 |
 |---|---|---|
 | 前端 | Vue 3.5、TypeScript 5.9、Vue Router 4、Vite 7 | 单页工作台、类型检查与静态资源构建 |
-| 前端可视化 | 自定义 Vue 组件、SVG、小提琴图组件 | 指标分布、任务图像和交互式结果查看 |
+| 前端可视化 | Vue 组件、Vega-Lite、Vega Embed | 交互图、任务图像、指标比较与报告预览 |
+| 服务端图表与报告 | vl-convert-python、Jinja、ReportLab、FontTools | SVG、300 DPI PNG、离线 HTML、A4 PDF 和 ZIP |
 | 前端测试 | Playwright、Node 测试运行器 | 页面流程和 fleet 令牌刷新回归 |
 | Web 后端 | Python 3.10、Flask 3.1、Waitress 3.0 | REST API、静态页面托管、服务认证 |
 | 状态与事务 | SQLite、SQLAlchemy 2.0 | 节点运行队列、模型与数据版本、AI 作业和快照 |
@@ -113,7 +121,8 @@ flowchart LR
 
 | 页面 | 路由 | 功能 |
 |---|---|---|
-| 新建评测 | `/new` | 选择融合模型、数据集、val/test、退化条件、整范围或具体样本、指标、任务模式、预处理器、CPU/GPU 和执行节点；预检通过后提交 |
+| 工作台概览 | `/` | 展示三节点在线状态、最近运行和按可用性排序的 GPU，按需展开全部设备 |
+| 新建评测 | `/new` | 分步选择融合模型、数据集、val/test、退化条件、整范围或具体样本、任务模式、预处理器、CPU/GPU 和执行节点；预检通过后提交 |
 | 算法管理 | `/algorithms` | 查看已登记算法和版本，发布、下架或打开算法详情 |
 | 算法导入 | `/algorithms/import` | 上传源码包或选择服务器算法目录，声明权重训练来源、入口信息和真实试跑样本 |
 | 数据集管理 | `/datasets` | 浏览数据集发布版本、数据来源和校验/清洗信息，导入新的测试数据版本 |
@@ -367,9 +376,9 @@ LangGraph agent 使用有限只读源码工具检查文件列表、符号、源�
 | `confusion-matrix.csv` | 分割混淆矩阵 |
 | 产物目录 | 源/增强/融合 PNG、检测 JSON、类别 ID 掩码和图像叠加素材 |
 
-网页可查看源图、融合图、每样本指标、指标分位数、直方图、小提琴图、检测框、分割预测与真值掩码。检测图可显示真值和预测框，分割图可切换预测掩码、真值和叠加透明度。
+网页可查看源图、融合图、每样本指标、指标分位数、直方图、小提琴图、配对散点图、逐类指标、检测 PR 曲线、分割混淆矩阵、检测框及分割预测与真值掩码。检测图可显示真值和预测框，分割图可切换预测掩码、真值和叠加透明度。页面筛选框只影响展示，计分口径由冻结的运行决定。
 
-HTML 报告和 ZIP 结果包包括冻结配置、汇总和逐样本 CSV、任务级表格、指标图、离线报告、文件摘要清单和用户勾选的样本证据。单次报告最多内嵌 6 个样本证据，避免复制整套数据集图像。预测 JSON、ID 掩码、叠加图及其他产物可按详情页入口单独下载。比较页提供符合比较协议的 CSV 和 SVG 小提琴图。
+报告预览支持离线 HTML 与 A4 PDF。用户可选择章节、最多 12 张图表和最多 6 份样本证据。单运行结果包包含报告、选中图表的 SVG、300 DPI PNG 与 Vega-Lite 规格、任务表、已有原始 CSV、冻结配置及 SHA-256 清单。比较结果包使用跨节点汇总数据和选中缩略证据。预测 JSON、ID 掩码、叠加图及其他产物可按详情页入口单独下载。详细格式、大小限制及信任边界见第 22 至 28 节。
 
 ## 15. 数据库与关键状态
 
@@ -391,7 +400,7 @@ HTML 报告和 ZIP 结果包包括冻结配置、汇总和逐样本 CSV、任务
 
 部署脚本为 `backend/scripts/campus_service.sh`。它读取项目环境文件，为对应节点设置端口、模型/数据/状态目录、缓存、GPU 排除配置、认证摘要和 DeepSeek 密钥文件，然后由 Supervisor 启动 Waitress Web 和 CPU/GPU worker。Waitress 绑定 `127.0.0.1`。停止 SSH 隧道不会停止远程服务。
 
-当前活动代码发布目录为 `deployment/releases/deepseek-recheck-20261215-48d7d7b`，由 `deployment/current` 链接指向。共享 NAS 的 `deployment/current-data` 指向完整测试资产发布。回滚可将代码和数据链接恢复到上一个通过 readiness 的版本，再重启 Supervisor 服务。
+2026-12-17 验收时，活动代码发布目录为 `deployment/releases/visual-workbench-20261217-415a051`，由 `deployment/current` 链接指向。共享 NAS 的 `deployment/current-data` 指向完整测试资产发布。回滚前确认队列空闲，将代码链接恢复到已验证的上一版本，再重启各节点服务。实际活动版本以服务器上的链接为准。
 
 服务认证要求仅服务账号可读的认证摘要文件。网页进入通过 HTTP Basic 认证；跨节点浏览器请求使用 HMAC 签发的短时、节点范围令牌，并检查来源。认证失败的节点令牌返回结构化错误，前端可以更新令牌，避免浏览器重复弹出 Basic Auth 登录窗。访问网页时使用 SSH 隧道，服务本身不暴露校园网网卡端口。
 
@@ -413,7 +422,7 @@ HTML 报告和 ZIP 结果包包括冻结配置、汇总和逐样本 CSV、任务
 | SegMiF | FMB 与 MSRS 的真实 Mask2 输入样本推理通过 |
 | DFPIR | DDL-12 红外及可见光预增强样本流程通过，增强图可追溯 |
 | AI 分析/导入 | DeepSeek 对比分析及 JSON/HTML 导出通过；ReCoNet 首轮导入，M3FD 样本 EN 成功 |
-| 回归 | 2026-12-15 部署版本后端 211 项单元/集成测试通过 |
+| 可视化与报告 | 2026-12-17 后端 223 项测试、前端构建、令牌刷新和 4 项可视化浏览器测试通过。三节点历史结果、图表、报告与真实浏览器检查通过 |
 
 指标均依赖冻结的测试集版本、预处理、设备和参考实现。论文中引用指标时，应同时报告数据集范围、算法/权重版本、任务协议、运行 ID 和样本分母。
 
@@ -454,6 +463,8 @@ DeepSeek、IQA 权重、GPU 驱动、Bubblewrap 用户命名空间、NAS 权限�
 8. `evaluation/fleet.py` 与 `frontend/src/fleet.ts`，查看节点发现、令牌和设备推荐。
 9. `evaluation/ai_jobs.py`、`ai_import.py`、`langgraph_import_agent.py` 和 `ai_analysis.py`，查看 AI 作业流程。
 10. [校园网运维](STAGE7-OPERATIONS.md)、[AI 验收记录](AI-PHASE-VALIDATION.md)、[算法与数据集收尾](ALGORITHM-AND-DATASET-CLOSEOUT.md)，核实真实部署结果。
+11. `evaluation/visualization.py`、`visual_api.py`、`visual_reports.py` 和前端 `RunVisuals.vue`、`ReportComposer.vue`，查看图表、跨节点比较和报告的生成过程。
+12. [系统开发与运行参考](SYSTEM-DEVELOPER-REFERENCE.md)，查阅接口示例、存储归属、图表口径和故障定位。
 
 ## 21. 相关文档
 
@@ -466,3 +477,6 @@ DeepSeek、IQA 权重、GPU 驱动、Bubblewrap 用户命名空间、NAS 权限�
 - [AI 导入与分析验收](AI-PHASE-VALIDATION.md)
 - [阶段 3 原生任务验收](STAGE3-VALIDATION.md)
 - [阶段 4 级联任务验收](STAGE4-VALIDATION.md)
+- [评测可视化与报告](VISUALIZATION-AND-REPORTS.md)
+- [多节点运维](FLEET-OPERATIONS.md)
+- [系统开发与运行参考](SYSTEM-DEVELOPER-REFERENCE.md)
