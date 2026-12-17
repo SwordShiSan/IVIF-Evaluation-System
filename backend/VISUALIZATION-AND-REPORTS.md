@@ -52,8 +52,10 @@ bash "$IVIF_RELEASE/backend/scripts/install_visual_runtime.sh"
 
 运行与产物组织参考 [MLflow Tracking](https://mlflow.org/docs/latest/tracking/)。图形配色、标注和可编辑输出参考 [Nature 图形规范](https://research-figure-guide.nature.com/figures/preparing-figures-our-specifications/)。分布图参考 [Vega 小提琴图示例](https://vega.github.io/vega/examples/violin-plot/)，静态转换使用 [vl-convert-python](https://pypi.org/project/vl-convert-python/)。
 
-## 本地验收记录
+## 验收与部署记录
 
-2026-12-17 的后端回归通过 222 项测试。前端生产构建、节点令牌刷新测试和 4 项可视化浏览器测试通过。npm 安全审计未发现已知漏洞。浏览器测试使用模拟接口，真实报告验证读取阶段六已保存的检测、分割和三条 FMB 对比运行。生成的 PDF 均可解析，三个 ZIP 的 CRC 校验通过。报告生成无需重新运行模型。
+2026-12-17 的后端回归通过 223 项测试。前端生产构建、节点令牌刷新测试和 4 项可视化浏览器测试通过。npm 安全审计未发现已知漏洞。模拟接口浏览器测试之外，使用真实历史检测、分割和三条 FMB 对比运行验证了报告生成。生成的 PDF 均可解析，三个 ZIP 的 CRC 校验通过。报告生成无需重新运行模型。
 
-本次未完成服务器部署。10358、10343、10354 的 SSH 连接均在握手前关闭。部署脚本已通过 Bash 语法检查，待连接恢复后仍需逐节点验证实际服务和浏览器访问。
+10358、10343、10354 已切换至 `visual-workbench-20261217-415a051`，发布代码提交为 `415a051b4fc681130f1b96af26303833a726909c`。发布包 SHA-256 为 `41d7bef7f11611e055444e7d591ea1f9e7ef23f2742cc3bddd89e4782696c4ef`。依赖安装于 NAS 的独立运行目录，原有状态、数据和权重保持原位。上一版本 `visual-workbench-20261217-fa9a5c7` 保留以供回退。
+
+三节点 Web、CPU 和 GPU Worker 均为 RUNNING。通过本机 SSH 隧道验证了三节点登录、健康检查、历史列表和结果概览，未认证请求均返回 401。真实浏览器验证了首页 GPU 列表展开、检测 PR 曲线、任务图像和 HTML 报告预览。检测与分割历史结果的 SVG、HTML、PDF、ZIP 导出以及跨运行比较接口均通过检查。此次发布未重新执行 GPU 模型推理。
