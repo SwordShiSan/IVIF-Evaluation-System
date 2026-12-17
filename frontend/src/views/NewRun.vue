@@ -29,6 +29,7 @@ const available = ref<string[]>([])
 const error = ref('')
 const busy = ref('')
 const showRegistration = ref(false)
+const wizardStep = ref(1)
 const registration = reactive({ name: '', kind: 'fusion', package: '', entry: 'adapter.py', weight: '' })
 const registered = ref('')
 const chosen = computed(() => datasets.value.find(item => item.dataset_id === form.dataset_id))
@@ -84,6 +85,10 @@ const target = computed(() => {
 })
 const needsCondition = computed(() => !!scope.value?.conditions && !form.condition)
 const stage = computed(() => preview.value ? 3 : form.model_id && form.dataset_id ? 2 : 1)
+const canContinue = computed(() => wizardStep.value === 1
+  ? !!(form.model_id && form.scope && (selectionMode.value === 'all' || selectedCount.value))
+  : !!(target.value?.device && Number.isSafeInteger(form.seed) && form.seed >= 0 && metricIds.value?.length !== 0))
+function nextStep() { if (canContinue.value) wizardStep.value = Math.min(3, wizardStep.value + 1) }
 const payload = computed(() => ({
   model_id: form.model_id, dataset_id: form.dataset_id, scope: form.scope, node_id: target.value?.node_id,
   purpose: 'evaluation',
@@ -252,6 +257,12 @@ async function submit() {
   </div>
   <p v-if="error" class="notice error" role="alert">{{ error }}</p>
   <p v-if="registered" class="notice successful" role="status">{{ registered }}</p>
+  <nav class="wizard-nav" aria-label="评测配置步骤">
+    <button v-for="(name, index) in ['模型与数据', '任务与设备', '预检与提交']" :key="name"
+      :class="{ current: wizardStep === index + 1, done: wizardStep > index + 1 }"
+      :disabled="index + 1 > wizardStep" :aria-current="wizardStep === index + 1 ? 'step' : undefined"
+      @click="wizardStep = index + 1"><span>{{ index + 1 }}</span>{{ name }}</button>
+  </nav>
   <section v-if="showRegistration" class="card registration">
     <div class="section-heading"><div class="section-icon"><Layers3 :size="18" /></div><div><h2>登记模型包</h2><p>填写受控模型根目录下的相对路径。</p></div></div>
     <form class="fields registration-fields" @submit.prevent="register">
@@ -265,7 +276,7 @@ async function submit() {
   </section>
   <div class="run-grid">
     <div class="stack">
-      <section class="card">
+      <section v-show="wizardStep === 1" class="card">
         <div class="section-heading"><div class="section-icon"><Layers3 :size="18" /></div><div><h2>融合模型</h2><p>选择已登记的模型版本。</p></div></div>
         <label>模型版本<select v-model="form.model_id" aria-label="模型版本">
           <option value="">选择融合模型</option>
@@ -278,7 +289,7 @@ async function submit() {
         <p v-else-if="!modelOptions.length" class="muted small">当前主目录尚未登记融合模型。</p>
       </section>
 
-      <section class="card">
+      <section v-show="wizardStep === 1" class="card">
         <div class="section-heading"><div class="section-icon"><Database :size="18" /></div><div><h2>数据与样本</h2><p>按数据清单的范围或退化条件选择。</p></div></div>
         <div class="dataset-options" role="group" aria-label="数据集">
           <button v-for="item in datasets" :key="item.dataset_id" class="dataset-option" type="button"
@@ -341,7 +352,7 @@ async function submit() {
         </div>
       </section>
 
-      <section class="card">
+      <section v-show="wizardStep === 2" class="card">
         <div class="section-heading"><div class="section-icon"><SlidersHorizontal :size="18" /></div><div><h2>评测配置</h2><p>设备和任务路径将在预检中确认。</p></div></div>
         <div class="fields">
           <label>计算资源<select v-model="form.device_mode" aria-label="计算资源">
@@ -399,16 +410,19 @@ async function submit() {
           </div>
         </details>
       </section>
+      <div v-if="wizardStep < 3" class="wizard-actions">
+        <button v-if="wizardStep > 1" class="button outline" @click="wizardStep--">上一步</button>
+        <button class="button solid" :disabled="!canContinue" @click="nextStep">下一步 <ArrowRight :size="16"/></button>
+      </div>
+      <section v-else class="card">
+        <h2>确认评测配置</h2><p class="muted">检查右侧运行概览，执行预检后即可提交。</p>
+        <div class="wizard-actions"><button class="button outline" @click="wizardStep = 2">返回修改</button></div>
+      </section>
     </div>
 
     <aside class="stack run-aside">
       <section class="card overview">
         <div class="section-heading"><div class="section-icon"><FileCheck2 :size="18" /></div><div><h2>运行概览</h2><p>确认范围后运行预检。</p></div></div>
-        <ol class="run-steps" aria-label="评测步骤">
-          <li :class="{ current: stage === 1, done: stage > 1 }"><span>1</span>模型与样本</li>
-          <li :class="{ current: stage === 2, done: stage > 2 }"><span>2</span>运行预检</li>
-          <li :class="{ current: stage === 3 }"><span>3</span>提交评测</li>
-        </ol>
         <dl class="key-values">
           <dt>融合模型</dt><dd>{{ activeModel?.name || '待选择' }}</dd>
           <dt v-if="form.preprocessor_model_id">预处理器</dt><dd v-if="form.preprocessor_model_id">{{ preprocessorModels.find(item => item.model_id === form.preprocessor_model_id)?.name }} · {{ form.condition }}</dd>
@@ -428,10 +442,10 @@ async function submit() {
           <p v-for="(reason, metric) in preview?.skipped_metrics || issues" :key="metric">{{ metricName(metric) }} · {{ reason }}</p>
         </div>
         <button v-if="available.length" class="button outline full" @click="metricIds = available.slice()">使用可评测指标</button>
-        <button v-if="!preview" class="button solid full" :disabled="!!busy || !form.model_id || !form.scope || !target?.device || !Number.isSafeInteger(form.seed) || form.seed < 0 || metricIds?.length === 0 || (selectionMode === 'selected' && selectedCount === 0)" @click="runPreview">
+        <button v-if="wizardStep === 3 && !preview" class="button solid full" :disabled="!!busy || !form.model_id || !form.scope || !target?.device || !Number.isSafeInteger(form.seed) || form.seed < 0 || metricIds?.length === 0 || (selectionMode === 'selected' && selectedCount === 0)" @click="runPreview">
           <ScanLine :size="17" /> {{ busy === 'preview' ? '正在预检…' : '运行预检' }}
         </button>
-        <button v-else class="button solid full" :disabled="!!busy" @click="submit">
+        <button v-else-if="wizardStep === 3 && preview" class="button solid full" :disabled="!!busy" @click="submit">
           {{ busy === 'submit' ? '正在提交…' : '提交评测' }} <ArrowRight :size="17" />
         </button>
       </section>

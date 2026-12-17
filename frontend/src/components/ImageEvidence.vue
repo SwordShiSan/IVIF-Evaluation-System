@@ -19,6 +19,8 @@ const markMatches = ref(false)
 const minConfidence = ref(0)
 const mask = ref<'none' | 'segmentation_mask' | 'label'>('segmentation_mask')
 const opacity = ref(.50)
+const displayMode = ref<'panels' | 'wipe'>('panels')
+const split = ref(50)
 let pointer: { id: number; x: number; y: number } | null = null
 const broken = ref<Record<string, boolean>>({})
 const imageUrls = ref<Record<string, string>>({})
@@ -118,8 +120,24 @@ function rect(box: Box) {
       <button class="button icon-button" title="重置视图" aria-label="重置视图" @click="reset"><RotateCcw :size="16"/></button>
     </div>
     <span class="muted small viewer-dimensions">{{ evidence.width }} × {{ evidence.height }}</span>
+    <div v-if="has('visible') && has('fused_image')" class="tabs" role="group" aria-label="图像查看方式">
+      <button :aria-pressed="displayMode === 'panels'" @click="displayMode = 'panels'">并排</button>
+      <button :aria-pressed="displayMode === 'wipe'" @click="displayMode = 'wipe'">滑动对照</button>
+    </div>
   </div>
-  <div class="viewer-panels">
+  <div v-if="displayMode === 'wipe' && has('visible') && has('fused_image')" class="wipe-view">
+    <div class="viewport" :style="{ aspectRatio: aspect }" :class="{ pannable: zoom > 1 }" tabindex="0"
+      aria-label="可见光与融合图对照，方向键平移" @pointerdown="begin" @pointermove="move"
+      @pointerup="pointer = null" @pointercancel="pointer = null" @keydown="keyboard">
+      <div class="view-layer" :style="{ transform }">
+        <img :src="source('visible')" alt="可见光" draggable="false">
+        <img :src="source('fused_image')" alt="融合图" draggable="false" :style="{ clipPath: 'inset(0 ' + (100 - split) + '% 0 0)' }">
+      </div>
+      <span class="wipe-line" :style="{ left: split + '%' }"></span>
+    </div>
+    <label>融合图 / 可见光对照 <input v-model.number="split" type="range" min="0" max="100" aria-label="对照分隔位置"></label>
+  </div>
+  <div v-else class="viewer-panels">
     <figure v-for="panel in panels" :key="panel.kind">
       <figcaption>{{ panel.title }}</figcaption>
       <div class="viewport" :style="{ aspectRatio: aspect }"

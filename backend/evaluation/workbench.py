@@ -2,13 +2,14 @@
 
 from io import BytesIO
 from hashlib import sha256
+from functools import lru_cache
 import json
 import re
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 from flask import Blueprint, abort, jsonify, render_template, request, send_file
-from PIL import Image, ImageDraw, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageDraw, ImageFont, ImageOps, UnidentifiedImageError
 
 from .comparison import compare
 from .asset_catalog import (algorithm_is_published, published_dataset_ids,
@@ -82,6 +83,38 @@ def _render_report(active, keys):
     return html
 
 
+@lru_cache(maxsize=8)
+def _overlay_font(size):
+    return ImageFont.truetype(str(Path(__file__).parent / "assets/fonts/NotoSansSC-Regular.ttf"), size)
+
+
+def _detection_labels(draw, image_size, boxes, classes):
+    width, height = image_size
+    if min(width, height) < 80:
+        return
+    font = _overlay_font(max(12, min(32, round(width / 75))))
+    occupied = []
+    for box, is_prediction, color in boxes:
+        x1, y1, x2, y2 = box["xyxy"]
+        name = classes[box["class_id"]]
+        score = box.get("score")
+        label = (f"Pred · {name} {score:.2f}" if score is not None else f"Pred · {name}") if is_prediction else f"GT · {name}"
+        bounds = draw.textbbox((0, 0), label, font=font)
+        tw, th = bounds[2] - bounds[0] + 8, bounds[3] - bounds[1] + 6
+        if tw > width or th > height:
+            continue
+        left = min(max(0, round(x1)), width - tw)
+        for top in (round(y1) - th, round(y1), round(y2) + 1):
+            top = min(max(0, top), height - th)
+            rect = (left, top, left + tw, top + th)
+            if any(rect[0] < r[2] and rect[2] > r[0] and rect[1] < r[3] and rect[3] > r[1] for r in occupied):
+                continue
+            draw.rectangle(rect, fill=color)
+            draw.text((left + 4 - bounds[0], top + 3 - bounds[1]), label, font=font, fill="#203449")
+            occupied.append(rect)
+            break
+
+
 def task_overlay_bytes(active, sample, detail=None):
     """Render an original-size task visualization from frozen run assets."""
     detail = detail or active.evidence(sample["sample_key"])
@@ -91,15 +124,11 @@ def task_overlay_bytes(active, sample, detail=None):
             image = Image.open(BytesIO(active.asset(sample, "fused_image"))).convert("RGB")
             draw = ImageDraw.Draw(image)
             width = max(2, image.width // 500)
-            for box in detail["targets"]:
-                draw.rectangle(tuple(box["xyxy"]), outline="#23c58b", width=width)
-            for box in detail["predictions"]:
-                coordinates = tuple(box["xyxy"])
-                draw.rectangle(coordinates, outline="#ff655b", width=width)
-                score = box.get("score")
-                label = protocol["classes"][box["class_id"]]
-                draw.text((coordinates[0], coordinates[1]),
-                          f"{label} {score:.3f}" if score is not None else label, fill="#ff655b")
+            boxes = ([(box, False, "#42e6a3") for box in detail["targets"]]
+                     + [(box, True, "#fb9267") for box in detail["predictions"]])
+            for box, _, color in boxes:
+                draw.rectangle(tuple(box["xyxy"]), outline=color, width=width)
+            _detection_labels(draw, image.size, boxes, protocol["classes"])
         elif detail["task"] == "segmentation":
             base = Image.open(BytesIO(active.asset(sample, "fused_image"))).convert("RGBA")
             colored = Image.open(BytesIO(image_bytes(
@@ -491,6 +520,8 @@ def workbench_blueprint(settings, history, store):
             return "请先在 frontend 运行 npm run build。", 503
         return send_file(frontend / "index.html", max_age=0)
 
+    from .visual_api import register_visual_routes
+    register_visual_routes(routes, review, store, task_overlay_bytes)
     return routes
 
 

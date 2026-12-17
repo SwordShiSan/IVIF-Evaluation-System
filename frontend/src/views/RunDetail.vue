@@ -4,9 +4,12 @@ import { computed, nextTick, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { Activity, ArrowLeft, ChevronRight, Download, FileJson, FileText, Images, Layers3 } from 'lucide-vue-next'
 import ImageEvidence from '../components/ImageEvidence.vue'
-import MetricViolinPlot from '../components/MetricViolinPlot.vue'
+import RunChart from '../components/RunChart.vue'
+import RunVisuals from '../components/RunVisuals.vue'
+import ReportComposer from '../components/ReportComposer.vue'
+import type { ChartOptions } from '../visuals'
 import { api, datasetsName, date, downloadResource, errorText, familyName, metricName, number, post, runApi, send, statusName, taskName, weightName } from '../lib'
-import type { Evidence, Family, MetricRow, PrecisionRecallCurve, Run, SampleScore, ScoreDistribution, Summary,
+import type { Evidence, Family, MetricRow, Run, SampleScore, ScoreDistribution, Summary,
   TaskSamples, TrainingFact } from '../lib'
 import { fleetPrimaryNode, nodeLabel, nodeUrl, pollFleet } from '../fleet'
 
@@ -31,10 +34,11 @@ const evidence = ref<Evidence | null>(null)
 const evidenceLoading = ref(false)
 const evidenceError = ref('')
 const reportKeys = ref<Record<string, string>>({})
-const reportBusy = ref(false)
 const packageBusy = ref(false)
 const cancelBusy = ref(false)
 const reportError = ref('')
+const analysisId = ref('')
+const visuals = ref<InstanceType<typeof RunVisuals> | null>(null)
 const distributionMetric = ref('')
 const distribution = ref<ScoreDistribution | null>(null)
 const distributionLoading = ref(false)
@@ -46,9 +50,7 @@ const taskSampleCount = ref(0)
 const taskSamplesLoading = ref(false)
 const taskSamplesError = ref('')
 const shouldScrollEvidence = ref(false)
-const prClassId = ref(0)
-const prCurve = ref<PrecisionRecallCurve | null>(null)
-const prCurveError = ref('')
+const detailDistributionKind = ref<'violin' | 'histogram'>('violin')
 const gpuTelemetry = ref<{ scope: string; captured_at: string; devices: { device: string; memory_used_mb: number | null; memory_total_mb: number | null; utilization_percent: number | null }[]; issue: string | null } | null>(null)
 const sampleSection = ref<HTMLElement | null>(null)
 const evidenceSection = ref<HTMLElement | null>(null)
@@ -62,18 +64,41 @@ const taskResult = computed(() => summary.value?.tasks[activeFamily.value])
 const taskPages = computed(() => Math.max(1, Math.ceil(taskSampleCount.value / 12)))
 const taskPage = computed(() => Math.floor(taskOffset.value / 12) + 1)
 const taskSelectedIsCurrentPage = computed(() => taskSamples.value.some(item => item.sample_key === sampleKey.value))
-const distributionSeries = computed(() => distribution.value ? [{
-  label: info.value?.model_name || '当前运行', sampleCount: distribution.value.finite_count,
-  min: distribution.value.min, q1: distribution.value.q1, median: distribution.value.median,
-  q3: distribution.value.q3, max: distribution.value.max, density: distribution.value.density,
-}] : [])
 const confusionMaximum = computed(() => Math.max(0, ...(taskResult.value?.confusion_matrix?.flat() || [])))
-const histogramMaximum = computed(() => Math.max(1, ...(distribution.value?.bins.map(item => item.count) || [])))
-const prPolyline = computed(() => (prCurve.value?.points || [])
-  .map(point => (point.recall * 100).toFixed(2) + ',' + (100 - point.precision * 100).toFixed(2)).join(' '))
 const reportCount = computed(() => Object.keys(reportKeys.value).length)
+const reportCharts = computed(() => {
+  if (!summary.value) return []
+  const available = summary.value.rows.filter(row => (row.condition || '') === condition.value
+    && (row.family === 'fusion' || row.family === 'iqa'))
+  const selected = available.find(row => row.metric === visuals.value?.distributionOptions.metric)?.metric
+    || available.find(row => row.metric === distributionMetric.value)?.metric
+    || available.find(row => row.metric === 'ssim')?.metric || available[0]?.metric
+  const result: { label: string; options: ChartOptions; defaultSelected: boolean }[] = []
+  const add = (label: string, options: ChartOptions, defaultSelected = false) => {
+    if (!result.some(item => JSON.stringify(item.options) === JSON.stringify(options))) result.push({ label, options, defaultSelected })
+  }
+  for (const row of [...available.filter(row => row.metric === selected), ...available.filter(row => row.metric !== selected)]) {
+    for (const kind of ['violin', 'histogram'] as const) {
+      add(metricName(row.metric) + (kind === 'violin' ? ' 小提琴图' : ' 直方图'),
+        { kind, metric: row.metric, condition: condition.value }, row.metric === selected && kind === 'violin')
+    }
+  }
+  const current = visuals.value?.distributionOptions
+  if (current?.kind === 'scatter' && current.y_metric) add('当前配对散点图', current, true)
+  if (summary.value.tasks.detection) {
+    add('检测逐类 AP@0.50', { kind: 'classes', family: 'detection', field: 'ap50' }, true)
+    add('检测逐类 AP@0.50:0.95', { kind: 'classes', family: 'detection', field: 'ap50_95' })
+    add('检测 PR 曲线 · 类别 ' + (visuals.value?.taskOptions.class_id ?? 0),
+      { kind: 'pr', class_id: visuals.value?.taskOptions.class_id ?? 0, iou: visuals.value?.taskOptions.iou ?? .5 })
+  }
+  if (summary.value.tasks.segmentation) {
+    add('分割逐类 IoU', { kind: 'classes', family: 'segmentation', field: 'iou' }, true)
+    add('分割混淆矩阵', { kind: 'confusion', normalized: true }, true)
+  }
+  return result
+})
 const packageButtonText = computed(() => packageBusy.value ? '正在打包…'
-  : reportCount.value ? `完整结果 ZIP · ${reportCount.value} 张证据` : '完整结果 ZIP')
+  : reportCount.value ? `原始结果 ZIP · ${reportCount.value} 张证据` : '原始结果 ZIP')
 const gpuProvenance = (device: string, uuid?: string | null) => device === 'cpu' ? 'CPU' : uuid || 'GPU UUID 未记录'
 function trainingDescription(value?: TrainingFact | null) {
   if (!value) return '—'
@@ -113,9 +138,9 @@ watch([reference, loadRevision], async ([run], __, cleanup) => {
   info.value = null
   summary.value = null
   reportKeys.value = {}
+  analysisId.value = ''
   distribution.value = null
   distributionMetric.value = ''
-  prCurve.value = null
   gpuTelemetry.value = null
   metric.value = ''
   sampleKey.value = ''
@@ -192,19 +217,6 @@ watch([reference, taskFamily, taskOffset, summary], async ([run, selectedFamily,
 })
 watch(taskFamily, () => { taskOffset.value = 0 }, { flush: 'sync' })
 
-watch([activeFamily, prClassId, summary], async (_, __, cleanup) => {
-  prCurve.value = null
-  prCurveError.value = ''
-  if (!summary.value || activeFamily.value !== 'detection' || !taskResult.value) return
-  const controller = new AbortController()
-  cleanup(() => controller.abort())
-  try {
-    prCurve.value = await api<PrecisionRecallCurve>(runApi(reference.value, '/pr-curve', {
-      class_id: prClassId.value, iou_threshold: 0.5,
-    }), { signal: controller.signal })
-  } catch (cause) { if (!controller.signal.aborted) prCurveError.value = errorText(cause) }
-})
-
 watch([metric, condition, sampleStatus], () => {
   sampleOffset.value = 0
   sampleKey.value = ''
@@ -275,20 +287,6 @@ function onTaskSampleChange(event: Event) {
 function toggleReport(key: string, label: string) {
   if (reportKeys.value[key]) delete reportKeys.value[key]
   else if (reportCount.value < 6) reportKeys.value[key] = label
-}
-async function downloadReport() {
-  const run = reference.value
-  reportBusy.value = true
-  reportError.value = ''
-  try {
-    const response = await send(runApi(run, '/report'), post({ sample_keys: Object.keys(reportKeys.value) }))
-    const href = URL.createObjectURL(await response.blob())
-    const link = document.createElement('a')
-    link.href = href; link.download = run.id + '.html'
-    link.click()
-    setTimeout(() => URL.revokeObjectURL(href), 1000)
-  } catch (cause) { reportError.value = errorText(cause) }
-  finally { reportBusy.value = false }
 }
 async function downloadPackage() {
   const run = reference.value
@@ -367,7 +365,11 @@ async function cancelQueued() {
   </template>
 
   <template v-if="summary">
-    <AiAnalysis :runs="[reference]" />
+    <nav class="result-jumps" aria-label="结果页导航">
+      <a href="#result-overview">概览</a><a href="#result-charts">指标图表</a>
+      <a v-if="taskFamilies.length" href="#task-visuals">下游任务</a><a href="#report-export">报告导出</a>
+    </nav>
+    <RunVisuals ref="visuals" :run="reference" :summary="summary" v-model:condition="condition"/>
     <section v-if="taskFamily" ref="evidenceSection" class="card evidence-card task-gallery spaced anchor">
       <div class="section-heading"><div class="section-icon"><Images :size="18"/></div><div>
         <h2>{{ taskFamily === 'detection' ? '目标检测可视化' : '语义分割可视化' }}<span v-if="evidence"> · {{ evidence.sample_id }}</span></h2>
@@ -392,7 +394,14 @@ async function cancelQueued() {
       <p v-if="taskSamplesError" class="notice error" role="alert">{{ taskSamplesError }}</p>
       <p v-else-if="evidenceError" class="notice error" role="alert">{{ evidenceError }}</p>
       <p v-else-if="evidenceLoading || (taskSamplesLoading && !evidence)" class="empty-state">正在读取任务样本…</p>
-      <ImageEvidence v-else-if="evidence" :run="reference" :evidence="evidence"/>
+      <div v-else-if="evidence">
+        <div class="toolbar"><button class="button outline" :aria-pressed="!!reportKeys[evidence.sample_key]"
+          :disabled="reportCount >= 6 && !reportKeys[evidence.sample_key]"
+          @click="toggleReport(evidence.sample_key, evidence.sample_id)">
+          {{ reportKeys[evidence.sample_key] ? '移出报告' : '加入报告' }}
+        </button><span class="muted small">报告证据 {{ reportCount }} / 6</span></div>
+        <ImageEvidence :run="reference" :evidence="evidence"/>
+      </div>
     </section>
 
     <section class="card table-card">
@@ -429,15 +438,8 @@ async function cancelQueued() {
           <div><dt>Q3</dt><dd>{{ number(distribution.q3) }}</dd></div><div><dt>最大</dt><dd>{{ number(distribution.max) }}</dd></div>
           <div><dt>失败 / 未定义 / 无穷</dt><dd>{{ distribution.status_counts.failed || 0 }} / {{ distribution.status_counts.undefined || 0 }} / {{ (distribution.status_counts.positive_infinity || 0) + (distribution.status_counts.negative_infinity || 0) }}</dd></div>
         </dl>
-        <MetricViolinPlot :title="metricName(distributionMetric) + ' 样本分数分布'"
-          :caption="'每个小提琴展示单条运行的有限逐样本分数 · ' + (distribution.higher_better ? '越高越好' : '越低越好')"
-          :series="distributionSeries" :filename="'ivif-' + distributionMetric + '-violin.svg'" compact/>
-        <div v-if="distribution.bins.length" class="histogram" role="img" :aria-label="metricName(distributionMetric) + ' 分数直方图'">
-          <div v-for="(bin, index) in distribution.bins" :key="index" class="histogram-bin" :title="number(bin.start) + '–' + number(bin.end) + ' · ' + bin.count + ' 张'">
-            <span :style="{ height: Math.max(4, bin.count / histogramMaximum * 100) + '%' }"></span>
-            <small>{{ bin.count }}</small>
-          </div>
-        </div>
+        <label class="compact-label">图形<select v-model="detailDistributionKind"><option value="violin">小提琴图</option><option value="histogram">直方图</option></select></label>
+        <RunChart :run="reference" :options="{ kind: detailDistributionKind, metric: distributionMetric, condition }"/>
         <div class="distribution-extremes">
           <div><h3>较优样本</h3><button v-for="item in distribution.best_samples" :key="item.sample_key" class="button text-button" @click="inspectScore(item, distributionMetric)">{{ item.sample_id }} · {{ number(item.score) }}</button></div>
           <div><h3>较差样本</h3><button v-for="item in distribution.worst_samples" :key="item.sample_key" class="button text-button" @click="inspectScore(item, distributionMetric)">{{ item.sample_id }} · {{ number(item.score) }}</button></div>
@@ -470,7 +472,14 @@ async function cancelQueued() {
       <div class="section-heading"><div class="section-icon"><Images :size="18"/></div><div><h2>样本证据<span v-if="evidence"> · {{ evidence.sample_id }}</span></h2><p v-if="evidence?.condition">{{ evidence.condition }}</p></div></div>
       <p v-if="evidenceError" class="notice error" role="alert">{{ evidenceError }}</p>
       <p v-else-if="evidenceLoading" class="muted">正在核对并读取资产…</p>
-      <ImageEvidence v-else-if="evidence" :run="reference" :evidence="evidence"/>
+      <div v-else-if="evidence">
+        <div class="toolbar"><button class="button outline" :aria-pressed="!!reportKeys[evidence.sample_key]"
+          :disabled="reportCount >= 6 && !reportKeys[evidence.sample_key]"
+          @click="toggleReport(evidence.sample_key, evidence.sample_id)">
+          {{ reportKeys[evidence.sample_key] ? '移出报告' : '加入报告' }}
+        </button><span class="muted small">报告证据 {{ reportCount }} / 6</span></div>
+        <ImageEvidence :run="reference" :evidence="evidence"/>
+      </div>
     </section>
 
     <section v-if="taskResult" class="card table-card spaced">
@@ -493,29 +502,15 @@ async function cancelQueued() {
         忽略真值类别 ID：{{ summary.task_protocol?.ignore_ids.join('、') || '无' }}。
         {{ summary.task_protocol?.exclude_from_mean.length ? '均值排除：' + summary.task_protocol.exclude_from_mean.map(index => summary!.task_protocol!.classes[index]).join('、') + '；这些类别仍保留在矩阵和逐类结果中。' : '所有有效类别均参与均值。' }}
       </div>
-      <div v-if="activeFamily === 'detection'" class="pr-curve-panel table-padding">
-        <div class="section-heading"><div><h3>精确率–召回率曲线</h3><p>全数据集按置信度排序 · IoU 0.50</p></div>
-          <label class="compact-label">类别<select v-model.number="prClassId" aria-label="PR 曲线类别">
-            <option v-for="(name, index) in summary.task_protocol?.classes || []" :key="index" :value="index">{{ name }}</option>
-          </select></label></div>
-        <p v-if="prCurveError" class="muted small">{{ prCurveError }}</p>
-        <svg v-else-if="prCurve" class="pr-chart" viewBox="0 0 100 100" role="img" :aria-label="prCurve.class_name + ' PR 曲线，IoU 0.50'">
-          <path d="M10 10V90H90 M10 50H90 M50 10V90" class="pr-grid"/>
-          <polyline v-if="prPolyline" :points="prPolyline" class="pr-line"/>
-          <text x="10" y="98">召回率 0</text><text x="78" y="98">1.0</text>
-          <text x="0" y="12">精确率 1.0</text><text x="2" y="88">0</text>
-        </svg>
-        <p v-else class="muted small">该类别没有可绘制的预测点。</p>
-        <p v-if="prCurve" class="muted small">{{ prCurve.points.length }} 个置信度点。详细点表见“检测 PR 曲线 CSV”。</p>
-      </div>
     </section>
 
+    <AiAnalysis :runs="[reference]" @completed="analysisId = $event"/>
     <section id="report-export" class="card spaced">
-      <div class="section-heading"><div class="section-icon"><FileText :size="18"/></div><div><h2>报告与导出</h2><p>最多选择 6 张样本证据；完整结果 ZIP 可从页首下载。</p></div></div>
+      <div class="section-heading"><div class="section-icon"><FileText :size="18"/></div><div><h2>报告与导出</h2><p>最多选择 6 张样本证据。页首可下载原始结果 ZIP。</p></div></div>
       <div class="inline-tags" v-if="reportCount"><button class="tag remove-tag" v-for="(label, key) in reportKeys" :key="key" @click="toggleReport(key, label)">{{ label }} ×</button></div>
       <p v-if="reportError" class="notice error" role="alert">{{ reportError }}</p>
       <div class="toolbar exports">
-        <button class="button solid" :disabled="reportBusy" @click="downloadReport"><Download :size="16"/> {{ reportBusy ? '正在生成…' : '下载 HTML' }}</button>
+        <ReportComposer :run="reference" :charts="reportCharts" :sample-keys="Object.keys(reportKeys)" :analysis-id="analysisId"/>
         <button class="button outline" @click="downloadFile('/snapshot', reference.id + '.json')"><FileJson :size="16"/> 快照 JSON</button>
         <button v-for="name in summary.result?.csv || []" :key="name" class="button outline"
           @click="downloadFile('/csv/' + name.replace('.csv', ''), name)">{{ csvNames[name] || name }}</button>

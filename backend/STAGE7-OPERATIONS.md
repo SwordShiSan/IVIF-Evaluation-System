@@ -1,5 +1,7 @@
 # 阶段七校园网工作台
 
+新版可视化依赖的独立安装和回滚步骤见[评测可视化与报告](VISUALIZATION-AND-REPORTS.md)。
+
 Web 和 worker 在远端 Python 3.10 CUDA 环境运行。Waitress 提供同源的 Vue 页面和 Flask API。Supervisor 管理两个进程。工作台通过 SSH 转发供本人访问，浏览器账号由部署时的凭据文件指定。
 
 DeepSeek 密钥单独保存为 `deployment/secrets/deepseek.key`，目录权限 0700、文件权限 0600。`campus_service.sh` 在启动时将其设置为 `IVIF_DEEPSEEK_KEY_FILE`，不会把密钥写入发布包、SQLite 或日志；显式的 `.stage6_env.sh` 配置优先。更换密钥后完整重启服务。

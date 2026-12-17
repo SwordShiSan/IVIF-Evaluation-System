@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import AiAnalysis from '../components/AiAnalysis.vue'
+import ComparisonVisuals from '../components/ComparisonVisuals.vue'
 import { computed, onMounted, ref, watch } from 'vue'
 import { ArrowDown, ArrowUp, Download, GitCompareArrows, X } from 'lucide-vue-next'
-import MetricViolinPlot from '../components/MetricViolinPlot.vue'
-import type { ViolinSeries } from '../components/MetricViolinPlot.vue'
 import { api, datasetsName, errorText, familyName, fleetRuns, metricName, number, post, rememberDatasetNames, runApi, runPath, send, sourceName, statusName, taskName, weightName, nodeApi } from '../lib'
-import type { ComparedRun, Dataset, Metric, Run, RunPage, ScoreDistribution } from '../lib'
+import type { ComparedRun, Dataset, Metric, Run, RunPage } from '../lib'
 import { fleetNodes, nodeLabel } from '../fleet'
 
 const rows = ref<Run[]>([])
@@ -19,12 +18,11 @@ const offset = ref(0)
 const more = ref(false)
 const metrics = ref<Metric[]>([])
 const result = ref<{ runs: ComparedRun[]; higher_better: boolean; training_policy?: 'informational' } | null>(null)
-const violinGroups = ref<{ key: string; label: string; series: ViolinSeries[] }[]>([])
-const violinLoading = ref(false)
-const violinError = ref('')
 const busy = ref(false)
 const loading = ref(true)
 const error = ref('')
+const analysisId = ref('')
+const oursKey = ref('')
 const loadError = ref('')
 const key = (run: Pick<Run, 'source' | 'id'> & { node_id?: string }) => (run.node_id || 'local') + '/' + run.source + '/' + run.id
 const conditions = computed(() => [...new Set(datasets.value.flatMap(item =>
@@ -59,9 +57,6 @@ watch([dataset, nodeId, offset], async (_, __, cleanup) => {
 }, { immediate: true })
 watch(selectionKey, () => {
   result.value = null
-  violinGroups.value = []
-  violinLoading.value = false
-  violinError.value = ''
   error.value = ''
 }, { flush: 'sync' })
 
@@ -92,10 +87,6 @@ async function compare() {
   error.value = ''
   const signature = selectionKey.value
   try {
-    const snapshots = await Promise.all(selected.value.map(async run => {
-      const response = await send(runApi(run, '/snapshot'))
-      return response.json() as Promise<Record<string, any>>
-    }))
     const perRun = await Promise.all(selected.value.map(run => nodeApi<NonNullable<typeof result.value>>(
       run.node_id, '/api/run-comparisons', post({ metric: selectedMetric.value, condition: condition.value,
         runs: [{ id: run.id, source: run.source }] }))))
@@ -120,15 +111,7 @@ async function compare() {
     for (const entry of entries) {
       entry.comparisons = entries.filter(other => other.node_id !== entry.node_id || other.id !== entry.id)
         .filter(other => other.group !== entry.group).map(other => {
-          const index = entries.indexOf(entry)
-          const otherIndex = entries.indexOf(other)
-          const left = snapshots[index], right = snapshots[otherIndex]
-          const sameDataset = ['dataset_id', 'dataset_version', 'manifest_sha256', 'scope']
-            .every(field => left[field] === right[field])
-          const leftKeys = left.samples?.map((sample: { sample_key: string }) => sample.sample_key) || []
-          const rightKeys = right.samples?.map((sample: { sample_key: string }) => sample.sample_key) || []
-          const sameSamples = JSON.stringify([...leftKeys].sort()) === JSON.stringify([...rightKeys].sort())
-          const reason = !sameDataset || !sameSamples ? '数据版本、范围或样本集合不同'
+          const reason = (entry.dataset_id !== other.dataset_id || entry.scope !== other.scope) ? '数据版本、范围或样本集合不同'
             : (entry.task_protocol?.source !== other.task_protocol?.source
               ? '原生与级联任务协议分别排名' : '指标设备、依赖或任务评分协议不同')
           return { id: other.id, source: other.source, node_id: other.node_id, reason }
@@ -138,47 +121,9 @@ async function compare() {
       training_policy: 'informational' as const }
     if (signature === selectionKey.value) {
       result.value = data
-      await loadViolinGroups(data, signature)
     }
   } catch (cause) { if (signature === selectionKey.value) error.value = errorText(cause) }
   finally { busy.value = false }
-}
-async function loadViolinGroups(data: NonNullable<typeof result.value>, signature: string) {
-  const groups = new Map<string, ComparedRun[]>()
-  for (const row of data.runs) {
-    if (!row.row || !row.group || !row.rank) continue
-    groups.set(row.group, [...(groups.get(row.group) || []), row])
-  }
-  violinGroups.value = []
-  violinError.value = ''
-  if (!groups.size) return
-  violinLoading.value = true
-  try {
-    const charts = await Promise.all([...groups].map(async ([group, entries]) => {
-      const series = await Promise.all(entries.map(async row => {
-        const distribution = await api<ScoreDistribution>(runApi(row, '/distribution', {
-          metric: selectedMetric.value, condition: condition.value,
-        }))
-        return {
-          label: `${row.model_name} · ${row.id.slice(0, 6)}`,
-          sampleCount: distribution.finite_count,
-          min: distribution.min, q1: distribution.q1, median: distribution.median,
-          q3: distribution.q3, max: distribution.max, density: distribution.density,
-        }
-      }))
-      const first = entries[0]
-      return {
-        key: group,
-        label: `${datasetsName[first.dataset_id] || first.dataset_id} · ${first.scope}${condition.value ? ' · ' + condition.value : ''}`,
-        series,
-      }
-    }))
-    if (signature === selectionKey.value) violinGroups.value = charts
-  } catch (cause) {
-    if (signature === selectionKey.value) violinError.value = errorText(cause)
-  } finally {
-    if (signature === selectionKey.value) violinLoading.value = false
-  }
 }
 function downloadCsv() {
   if (!result.value) return
@@ -203,7 +148,6 @@ const header = ['运行 ID', '服务器', '来源', '模型', '数据集', '范�
 </script>
 
 <template>
-  <AiAnalysis v-if="selected.length >= 2" :runs="selected" />
   <div class="page-heading"><div><h1>结果比较</h1><p>并排查看分数、有效分母与权重来源，按兼容协议组排名。</p></div></div>
   <div class="compare-grid">
     <section class="card">
@@ -250,17 +194,7 @@ const header = ['运行 ID', '服务器', '来源', '模型', '数据集', '范�
       </tr></tbody>
     </table></div>
   </section>
-  <section v-if="result" class="card spaced violin-comparison">
-    <div class="section-heading"><div><h2>指标分布对比</h2><p>仅对完全兼容的运行组绘制；每个小提琴对应一种方法的逐样本得分。</p></div></div>
-    <p v-if="violinLoading" class="muted" role="status">正在读取兼容运行的逐样本分布…</p>
-    <p v-else-if="violinError" class="notice error" role="alert">分布图读取失败：{{ violinError }}</p>
-    <template v-else-if="violinGroups.length">
-      <div v-for="group in violinGroups" :key="group.key" class="violin-comparison-group">
-        <MetricViolinPlot :title="metricName(selectedMetric) + ' · ' + group.label"
-          :caption="(result.higher_better ? '分数越高越好' : '分数越低越好') + ' · 箱体表示 Q1–Q3，横线表示中位数。'"
-          :series="group.series" :filename="'ivif-' + selectedMetric + '-' + group.key + '-violin.svg'"/>
-      </div>
-    </template>
-    <p v-else class="empty-state">所选运行没有至少两条完整且协议兼容的结果，无法绘制方法间小提琴图。可在单次运行详情查看该指标自身的分布。</p>
-  </section>
+  <ComparisonVisuals v-if="result" :runs="selected" :metric="selectedMetric" :condition="condition" :analysis-id="analysisId"
+    v-model:ours-key="oursKey"/>
+  <AiAnalysis v-if="result" :runs="selected" v-model:ours-key="oursKey" @completed="analysisId = $event"/>
 </template>

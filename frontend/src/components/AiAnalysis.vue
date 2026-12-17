@@ -11,19 +11,25 @@ type Report = {
   facts: { evidence: Record<string, { kind: string; run?: RunRef; metric?: string; row?: { metric: string }; family?: string }> }
 }
 type Job = { id: string; status: string; result?: Report & { error?: string } }
-const props = defineProps<{ runs: RunRef[] }>()
-const ours = ref('')
+const props = defineProps<{ runs: RunRef[]; oursKey?: string }>()
+const localOurs = ref('')
 const job = ref<Job>()
 const error = ref('')
 const submitting = ref(false)
 const key = (run: RunRef) => (run.node_id || fleetPrimaryNode.id) + ':' + run.source + ':' + run.id
 const analysisNodeId = computed(() => props.runs[0]?.node_id || fleetPrimaryNode.id)
+const emit = defineEmits<{ completed: [id: string]; 'update:oursKey': [key: string] }>()
+const ours = computed({ get: () => props.oursKey ?? localOurs.value, set: (value: string) => {
+  localOurs.value = value
+  emit('update:oursKey', value)
+} })
+watch(() => job.value?.status === 'SUCCEEDED' ? job.value.id : '', id => { emit('completed', id) })
 const sameNode = computed(() => props.runs.every(run => (run.node_id || fleetPrimaryNode.id) === analysisNodeId.value))
 const running = computed(() => submitting.value || ['QUEUED', 'RUNNING'].includes(job.value?.status || ''))
 let generation = 0
 let timer: ReturnType<typeof setTimeout> | undefined
 const id = (evidence: string) => 'analysis-' + job.value?.id + '-' + evidence
-function reset() { generation++; clearTimeout(timer); job.value = undefined; error.value = ''; submitting.value = false }
+function reset() { generation++; clearTimeout(timer); job.value = undefined; error.value = ''; submitting.value = false; emit('completed', '') }
 watch(() => props.runs.map(key).join('|'), () => { reset(); ours.value = '' })
 watch(ours, reset)
 onBeforeUnmount(reset)
@@ -63,13 +69,13 @@ async function exportAnalysis(format: 'json' | 'html') {
 </script>
 
 <template>
-  <section class="panel stack">
+  <section class="card ai-panel spaced">
     <h2>AI 分析</h2>
     <label v-if="runs.length > 1">Ours<select v-model="ours">
       <option value="">未指定</option>
       <option v-for="run in runs" :key="key(run)" :value="key(run)">{{ run.model_name || run.id.slice(0, 8) }} · {{ run.id.slice(0, 8) }}</option>
     </select></label>
-    <button class="button" :disabled="running || !runs.length || !sameNode" @click="analyze">
+    <button class="button outline" :disabled="running || !runs.length || !sameNode" @click="analyze">
       {{ running ? '分析进行中…' : (job?.status === 'FAILED' ? '重试分析' : '生成分析') }}
     </button>
     <p v-if="!sameNode" class="notice">AI 对比分析暂时要求所选运行位于同一服务器。</p>

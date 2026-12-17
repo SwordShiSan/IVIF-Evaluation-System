@@ -1,2 +1,3 @@
 -r requirements-core.txt
 -r requirements-agent.lock.txt
+-r requirements-visualization.txt

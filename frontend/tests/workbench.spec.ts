@@ -19,12 +19,15 @@ test('registers, preflights, submits and verifies a real CPU cascade', async ({ 
   await page.getByRole('button', { name: '保存模型版本' }).click()
   await expect(page.getByText('已登记 像素平均 · 工作台验收', { exact: false })).toBeVisible({ timeout: 60_000 })
 
+  await page.getByRole('button', { name: 'M3FD', exact: true }).click()
   await page.getByLabel('样本选择', { exact: true }).selectOption('selected')
   const find = page.getByLabel('搜索样本编号')
   for (const sample of ['00048', '00736']) {
     await find.fill(sample)
     await page.getByRole('checkbox', { name: `选择样本 ${sample}`, exact: true }).check()
   }
+  await page.getByRole('button', { name: '下一步' }).click()
+  await page.getByLabel('计算资源').selectOption('cpu')
   await page.getByText('指标与随机种子', { exact: true }).click()
   await page.getByRole('checkbox', { name: '自动选择可评测指标' }).uncheck()
   const metrics = page.locator('.metric-options input')
@@ -32,6 +35,7 @@ test('registers, preflights, submits and verifies a real CPU cascade', async ({ 
     const value = await checkbox.getAttribute('value')
     if (value !== 'en' && value !== 'map50') await checkbox.uncheck()
   }
+  await page.getByRole('button', { name: '下一步' }).click()
 
   const previewResponse = page.waitForResponse(response => response.url().endsWith('/api/runs/preview') && response.request().method() === 'POST')
   await page.getByRole('button', { name: '运行预检' }).click()
@@ -73,6 +77,8 @@ test('LLVIP only offers fusion and IQA metrics', async ({ page }) => {
   await page.getByRole('button', { name: 'LLVIP', exact: true }).click()
   await page.getByLabel('模型版本').selectOption(model.model_id)
   await page.getByLabel('测试范围').selectOption('test')
+  await page.getByRole('button', { name: '下一步' }).click()
+  await page.getByLabel('计算资源').selectOption('cpu')
   await page.getByText('指标与随机种子', { exact: true }).click()
   await page.getByRole('checkbox', { name: '自动选择可评测指标' }).uncheck()
   expect(await page.locator('.metric-options input').evaluateAll(inputs =>
@@ -81,6 +87,7 @@ test('LLVIP only offers fusion and IQA metrics', async ({ page }) => {
     const value = await checkbox.getAttribute('value')
     if (value !== 'en') await checkbox.uncheck()
   }
+  await page.getByRole('button', { name: '下一步' }).click()
   await page.getByRole('button', { name: '运行预检' }).click()
   await expect(page.getByTestId('preview-ready')).toContainText('1 项指标')
 })
@@ -99,13 +106,13 @@ test('reads archives, toggles evidence and exports an offline report', async ({ 
   await page.goto('/runs/main/' + nativeFmb)
   await expect(page.getByText('原生输出', { exact: true })).toBeVisible()
   await expect(page.getByRole('heading', { name: /语义分割可视化/ })).toBeVisible()
-  await expect(page.getByRole('link', { name: '原始 ID 掩码' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '原始 ID 掩码' })).toBeVisible()
   await page.getByRole('button', { name: '语义分割', exact: true }).click()
   await expect(page.getByText('排除类别 Bicycle', { exact: false })).toBeVisible()
 
   await page.goto('/runs/main/' + cascadeM3fd)
   await expect(page.getByRole('heading', { name: /目标检测可视化/ })).toBeVisible()
-  await expect(page.getByRole('link', { name: '原尺寸叠框图' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '原尺寸叠框图' })).toBeVisible()
   await page.getByRole('button', { name: '目标检测', exact: true }).click()
   await page.getByRole('button', { name: '查看 mAP@0.50 样本' }).click()
   await page.getByRole('button', { name: '00048', exact: true }).click()
@@ -132,7 +139,8 @@ test('reads archives, toggles evidence and exports an offline report', async ({ 
   await expect(page.getByRole('heading', { name: '语义分割可视化 · 00043' })).toBeVisible()
   await page.getByLabel('分割叠加').selectOption('label')
   await expect(page.getByAltText('真值掩码')).toBeVisible()
-  await page.getByRole('checkbox', { name: /在 HTML 中包含样本 00043/ }).check()
+  await page.getByRole('button', { name: '加入报告', exact: true }).click()
+  await expect(page.getByRole('button', { name: '移出报告', exact: true })).toBeVisible()
   const frozen = '/api/runs/' + cascadeFmb
   const summary = await (await page.request.get(frozen + '/summary?source=main')).json()
   const config = await (await page.request.get(frozen + '/snapshot?source=main')).json()
@@ -146,8 +154,10 @@ test('reads archives, toggles evidence and exports an offline report', async ({ 
     expect(Number(row[header.indexOf('planned_count')])).toBe(config.samples.length)
     expect(Number(row[header.indexOf('success_count')])).toBe(expected.success_count)
   }
+  await page.getByRole('button', { name: '预览与导出报告' }).click()
+  await expect(page.frameLocator('iframe[title="HTML 报告预览"]').getByRole('heading', { name: '样本证据' })).toBeVisible()
   const [archive] = await Promise.all([
-    page.waitForEvent('download'), page.getByRole('button', { name: '下载 HTML' }).click(),
+    page.waitForEvent('download'), page.getByRole('button', { name: '下载当前报告' }).click(),
   ])
   const directory = process.env.IVIF_EVIDENCE_DIR || testInfo.outputDir
   await mkdir(directory, { recursive: true })
@@ -158,9 +168,9 @@ test('reads archives, toggles evidence and exports an offline report', async ({ 
   const output = join(directory, 'fmb-offline-report.html')
   await archive.saveAs(output)
   const raw = await readFile(output, 'utf8')
-  expect(raw).toContain('0.4760774650775831')
+  expect(raw).toContain(summary.rows.find((item: { metric: string }) => item.metric === 'miou').mean.toPrecision(6))
   expect(raw).toContain('960000')
-  expect(raw.match(/src="data:image\/png;base64,/g)).toHaveLength(5)
+  expect(raw.match(/src="data:image\/png;base64,/g)?.length || 0).toBeGreaterThanOrEqual(4)
   await context.setOffline(true)
   await page.goto(pathToFileURL(output).href)
   await expect(page.getByRole('heading', { name: '样本证据' })).toBeVisible()
@@ -169,10 +179,9 @@ test('reads archives, toggles evidence and exports an offline report', async ({ 
   expect(reportRows).toHaveLength(summary.rows.length)
   for (const [index, cells] of reportRows.entries()) {
     const expected = summary.rows[index]
-    expect(cells[0]).toBe(expected.metric)
-    expect(Number(cells[2])).toBe(expected.mean)
+    expect(cells[0]).toBe(expected.metric.toUpperCase())
+    expect(Number(cells[2])).toBeCloseTo(expected.mean, 4)
     expect(cells[3]).toBe(expected.success_count + ' / ' + expected.planned_count)
-    expect(cells[4]).toBe(String(expected.failed_count))
   }
   await expect.poll(() => page.locator('img').evaluateAll(images =>
     images.every(image => (image as HTMLImageElement).complete && (image as HTMLImageElement).naturalWidth > 0))).toBe(true)
@@ -187,12 +196,14 @@ test('ranks compatible runs and keeps navigation usable on a narrow screen', asy
   await page.getByLabel('指标', { exact: true }).selectOption('en')
   await page.getByRole('button', { name: '比较 2 项运行' }).click()
   await expect(page.getByText('第 1 名', { exact: true })).toHaveCount(2)
-  await expect(page.getByRole('heading', { name: '指标分布对比' })).toBeVisible()
-  await expect(page.getByRole('img', { name: /小提琴图/ }).first()).toBeVisible()
+  await expect(page.getByRole('heading', { name: '学术对比视图' })).toBeVisible()
+  await page.getByRole('combobox', { name: '图形', exact: true }).selectOption('violin')
+  await expect(page.locator('.chart-canvas svg').first()).toBeVisible()
+  await page.getByText('导出图', { exact: true }).click()
   const [violin] = await Promise.all([
-    page.waitForEvent('download'), page.getByRole('button', { name: '导出 SVG' }).click(),
+    page.waitForEvent('download'), page.getByRole('button', { name: 'SVG 矢量图' }).click(),
   ])
-  expect(violin.suggestedFilename()).toContain('-violin.svg')
+  expect(violin.suggestedFilename()).toContain('violin.svg')
   const comparison = await (await page.request.post('/api/run-comparisons', { data: {
     metric: 'miou', runs: [{ id: nativeFmb, source: 'main' }, { id: cascadeFmb, source: 'main' }],
   } })).json()

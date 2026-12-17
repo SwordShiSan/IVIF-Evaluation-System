@@ -50,7 +50,16 @@ case "${1:-status}" in
     if [[ -S "$supervisor_socket" ]]; then "${ctl[@]}" status; exit; fi
     [[ -f "$release/frontend/dist/index.html" ]]
     source "$root/.stage6_env.sh"
-    export PYTHONPATH="$release/backend${PYTHONPATH:+:$PYTHONPATH}"
+    visual_path=""
+    if [[ -f "$release/backend/requirements-visualization.txt" ]]; then
+      visual_digest="$(sha256sum "$release/backend/requirements-visualization.txt" | cut -c 1-16)"
+      visual_path="$root/deployment/runtime/visual-python/$visual_digest"
+      [[ -f "$visual_path/.complete" ]] || {
+        echo "Visualization runtime missing. Run: IVIF_REMOTE_ROOT=$root bash $release/backend/scripts/install_visual_runtime.sh" >&2
+        exit 3
+      }
+    fi
+    export PYTHONPATH="$release/backend${visual_path:+:$visual_path}${PYTHONPATH:+:$PYTHONPATH}"
     export LD_LIBRARY_PATH="$root/.environment/portable-py310/lib/ivif-runtime${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export CUDA_DEVICE_ORDER=PCI_BUS_ID
     export IVIF_NODE_ID="$node_id" IVIF_NODE_LABEL="${IVIF_NODE_LABEL:-$default_label}"

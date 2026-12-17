@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#edf1f4;color:#203449;font:14px/1.65 "Noto Sans SC","Microsoft YaHei",Arial,sans-serif}
+main{max-width:1000px;margin:24px auto;background:white;padding:40px clamp(20px,5vw,64px);border:1px solid #dce4ea}
+header{border-top:4px solid #27658a;padding-top:18px}h1,h2,h3,p,figure{margin:0}h1{font-size:28px;line-height:1.3}
+h2{font-size:19px;color:#27658a;border-bottom:1px solid #dce4ea;margin:28px 0 12px;padding-bottom:5px}
+h3{font-size:15px;margin:12px 0 5px}.eyebrow,figcaption,dt{color:#526477;font-size:12px}
+dl{display:grid;grid-template-columns:110px minmax(0,1fr);gap:4px 12px}dd{margin:0;overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:13px}
+th,td{text-align:left;padding:7px 9px;border-bottom:1px solid #e3e9ee;overflow-wrap:anywhere}
+th{background:#eaf1f5}tbody tr:nth-child(even){background:#f7f9fb}
+figure{padding:14px 0;break-inside:avoid}figure img{display:block;max-width:100%;height:auto;margin:auto}
+figcaption{margin-top:5px}.evidence{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+footer{margin-top:28px;color:#526477;border-top:1px solid #dce4ea;padding-top:10px}
+@page{size:A4;margin:18mm} @media print{body,main{background:white}main{margin:0;border:0;padding:0;max-width:none}h2,h3{break-after:avoid}thead{display:table-header-group}tr{break-inside:avoid}}
+@media(max-width:600px){main{margin:0}.evidence{grid-template-columns:repeat(2,minmax(0,1fr))}table{font-size:11px}}
+</style>
+</head>
+<body><main>
+<header><p class="eyebrow">IVIF 评测工作台</p><h1>{{ title }}</h1></header>
+<section><h2>运行信息</h2><dl>{% for key, value in metadata %}<dt>{{ key }}</dt><dd>{{ value }}</dd>{% endfor %}</dl></section>
+{% if rows %}<section><h2>指标汇总</h2>
+<table><thead><tr>{% if comparison %}<th>模型</th>{% endif %}<th>指标</th><th>条件</th><th>分数</th>{% if comparison %}<th>Ours − 当前</th>{% endif %}<th>有效 / 计划</th>{% if not comparison %}<th>失败 / 未定义 / 无穷</th>{% endif %}<th>设备</th></tr></thead><tbody>
+{% for row in rows %}<tr>{% if comparison %}<td>{{ row.label }}</td>{% endif %}<td>{{ row.metric|upper }}</td><td>{{ row.condition or '总体' }}</td>
+<td>{{ '%.6g'|format(row.mean) if row.mean is not none else '—' }}</td>
+{% if comparison %}<td>{{ '%+.5g'|format(row.delta) if row.delta is defined else '—' }}</td>{% endif %}
+<td>{{ row.success_count }} / {{ row.planned_count }}</td>{% if not comparison %}<td>{{ row.failed_count or 0 }} / {{ row.undefined_count or 0 }} / {{ row.infinite_count or 0 }}</td>{% endif %}<td>{{ row.device }}</td></tr>{% endfor %}
+</tbody></table></section>{% endif %}
+{% if charts %}<section><h2>图表分析</h2>{% for chart in charts %}
+<figure><h3>{{ chart.title }}</h3><img src="{{ chart.src }}" alt="{{ chart.title }}"><figcaption>{{ chart.caption }}</figcaption></figure>
+{% endfor %}</section>{% endif %}
+{% for family, task in tasks.items() %}<section><h2>{{ '检测类别结果' if family == 'detection' else '分割类别结果' }}</h2>
+<p class="eyebrow">评测样本 {{ task.evaluated_count or '—' }} · {% if family == 'detection' %}真值框 {{ task.target_count or 0 }}{% else %}有效像素 {{ task.valid_pixels or 0 }}{% endif %}</p>
+<table><thead><tr><th>类别</th><th>真值数</th><th>预测数</th>{% if family == 'detection' %}<th>AP@0.50</th><th>AP@0.50:0.95</th><th>TP / FP / FN</th>
+{% else %}<th>IoU</th><th>参与均值</th>{% endif %}</tr></thead><tbody>
+{% for row in task.class_rows %}<tr><td>{{ row.class_name }}</td>
+<td>{{ row.target_count if row.target_count is not none else '—' }}</td><td>{{ row.prediction_count if row.prediction_count is not none else '—' }}</td>
+{% if family == 'detection' %}<td>{{ '%.5g'|format(row.ap50) if row.ap50 is not none else '—' }}</td>
+<td>{{ '%.5g'|format(row.ap50_95) if row.ap50_95 is not none else '—' }}</td><td>{{ row.tp or 0 }} / {{ row.fp or 0 }} / {{ row.fn or 0 }}</td>
+{% else %}<td>{{ '%.5g'|format(row.iou) if row.iou is not none else '—' }}</td><td>{{ '是' if row.in_mean else '否' }}</td>{% endif %}
+</tr>{% endfor %}</tbody></table></section>{% endfor %}
+{% if evidence %}<section><h2>样本证据</h2>{% for sample in evidence %}<h3>{{ sample.title }}</h3>
+<div class="evidence">{% for image in sample.images %}<figure><img src="{{ image.src }}" alt="{{ image.title }}">
+<figcaption>{{ image.title }}</figcaption></figure>{% endfor %}</div>{% endfor %}</section>{% endif %}
+{% if analysis %}<section><h2>AI 分析</h2>{% for heading, claims in analysis.items() %}<h3>{{ heading }}</h3>
+<ul>{% for item in claims %}<li>{{ item.claim }} [{{ item.evidence_ids|join(', ') }}]</li>{% endfor %}</ul>
+{% endfor %}</section>{% endif %}
+<footer>IVIF 评测工作台 · 图表基于已发布的运行结果</footer>
+</main></body></html>
