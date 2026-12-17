@@ -17,6 +17,7 @@ const metrics = rows.map(item => ({ id: item.metric, family: item.family, higher
 const gpu = { device: 'cuda:0', gpu_uuid: 'GPU-1', name: 'RTX 3090', memory_used_mb: 2048, memory_total_mb: 24576,
   memory_free_mb: 22528, utilization_percent: 5, queued_runs: 0, running_runs: 0, cuda_healthy: true,
   status: 'available', recommendable: true, error: null, physical_index: 0 }
+const gpus = Array.from({ length: 4 }, (_, index) => ({ ...gpu, device: 'cuda:' + index, physical_index: index }))
 const chart = (kind: string) => ({ version: 1, kind, title: kind === 'violin' ? 'SSIM · 分布' : '指标图表',
   caption: '有限分数 n=80，越高越好。', stats: [{ label: '有效样本', value: 80 }, { label: '最小值', value: .66 },
     { label: '第一四分位', value: .78 }, { label: '中位数', value: .82 }, { label: '第三四分位', value: .86 }, { label: '最大值', value: .96 }],
@@ -35,7 +36,7 @@ async function mockWorkbench(page: Page, detection = false) {
     if (path === '/api/fleet/config') return json({ primary_node_id: 'main', nodes: [{ id: 'main', label: '实验节点', api_base: '', token: null }] })
     if (path === '/api/devices') return json({ node: { id: 'main', label: '实验节点' }, primary_node_id: 'main',
       devices: [{ device: 'cpu', name: 'CPU' }, gpu], gpu_issue: null, capabilities: { ai_sandbox: false },
-      runtime: {}, catalog_digest: 'digest', gpu_telemetry: { captured_at: '2026-12-01T10:00:00Z', devices: [gpu], issue: null } })
+      runtime: {}, catalog_digest: 'digest', gpu_telemetry: { captured_at: '2026-12-01T10:00:00Z', devices: gpus, issue: null } })
     if (path === '/api/datasets') return json({ datasets: [{ dataset_id: 'fmb', dataset_name: 'FMB', dataset_version: 'v1',
       default_scope: 'val', manifest_sha256: 'd', protocol: { allowed_metrics: ['fusion', 'iqa'], classes: [], ignore_ids: [] },
       scopes: { val: { planned_count: 3, paired_count: 3, annotated_count: 0, eligible_counts: {} } } }] })
@@ -57,8 +58,11 @@ async function mockWorkbench(page: Page, detection = false) {
     }
     if (path === '/api/visualizations/figure') return route.fulfill({ contentType: 'image/svg+xml', body: '<svg/>' })
     if (path.endsWith('/summary')) return json({ ...run, rows, metrics,
-      tasks: detection ? { detection: { class_rows: [{ class_name: '车辆', ap50: .7 }] } } : {},
-      task_protocol: detection ? { classes: ['车辆'] } : null, manifest_sha256: 'd',
+      tasks: detection ? { detection: { class_rows: [
+        { class_id: 0, class_name: '行人', target_count: 0, prediction_count: 0 },
+        { class_id: 1, class_name: '车辆', target_count: 3, prediction_count: 2, tp: 2, ap50: .7 },
+      ] } } : {},
+      task_protocol: detection ? { classes: ['行人', '车辆'] } : null, manifest_sha256: 'd',
       dataset_version: 'v1', metric_runtime: {}, model_sha256: null, seed: 0, protocol_version: 1 })
     if (path.endsWith('/visualization')) return json(url.searchParams.get('kind') === 'overview'
       ? { version: 1, rows: rows.map(item => ({ ...item, group: 'b'.repeat(64), higher_better: true })) }
@@ -89,7 +93,11 @@ test('dashboard and three-step evaluation wizard work on desktop and mobile', as
   await mockWorkbench(page)
   await page.goto('/')
   await expect(page.getByRole('heading', { name: '工作台概览' })).toBeVisible()
-  await expect(page.getByText('RTX 3090')).toBeVisible()
+  await expect(page.getByText('RTX 3090').first()).toBeVisible()
+  await expect(page.locator('.gpu-row')).toHaveCount(3)
+  await page.getByRole('button', { name: '查看全部 4 张 GPU' }).click()
+  await expect(page.locator('.gpu-row')).toHaveCount(4)
+  await page.getByRole('button', { name: '收起 GPU 列表' }).click()
   await page.getByRole('link', { name: '新建评测' }).first().click()
   await page.getByLabel('模型版本').selectOption('pixel')
   await page.getByRole('button', { name: '下一步' }).click()
@@ -121,8 +129,10 @@ test('selects only supported detection IoU thresholds', async ({ page }) => {
   await page.goto('/runs/main/main/' + id)
   const task = page.locator('#task-visuals')
   await task.getByLabel('图形').selectOption('pr')
+  await expect(task.getByLabel('类别')).toHaveValue('1')
   await expect(task.getByLabel('IoU').locator('option')).toHaveCount(10)
-  const request = page.waitForRequest(req => req.url().includes('/visualization?') && req.url().includes('iou=0.75'))
+  const request = page.waitForRequest(req => req.url().includes('/visualization?') && req.url().includes('iou=0.75')
+    && req.url().includes('class_id=1'))
   await task.getByLabel('IoU').selectOption('0.75')
   await request
   await page.getByRole('button', { name: '加入报告', exact: true }).click()

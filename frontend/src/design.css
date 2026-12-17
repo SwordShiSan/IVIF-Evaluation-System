@@ -97,6 +97,8 @@ tbody tr:hover, tbody tr.is-selected { background: #f0f6f8; }
 .node-card-heading .pill { margin-left: auto; }
 .gpu-row { margin-top: 14px; display: grid; gap: 5px; font-size: 12px; }
 .gpu-row strong, .gpu-row small { display: block; }
+.gpu-summary { margin: 9px 0 0; }
+.gpu-expand { margin-top: 12px; }
 .memory-track { height: 6px; background: #e4ebef; border-radius: 3px; overflow: hidden; }
 .memory-track span { display: block; height: 100%; background: #36806b; }
 .wizard-nav { display: flex; flex-wrap: wrap; gap: 5px; margin: 0 0 20px; border-bottom: 1px solid var(--line); }

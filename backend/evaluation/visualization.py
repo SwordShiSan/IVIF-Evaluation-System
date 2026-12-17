@@ -252,9 +252,15 @@ def run_chart(review, options):
             raise ReviewError("chart_task", "类别或阈值无效", 422) from error
         curve = review.pr_curve(class_id, threshold)
         points = curve["points"]
+        if not points:
+            spec = _base([{"message": "暂无 PR 点"}], width=420, height=80,
+                         mark={"type": "text", "fontSize": 16, "color": "#526477"},
+                         encoding={"text": {"field": "message"}})
+            return _chart(kind, f"{curve['class_name']} · PR",
+                          f"IoU={threshold:.2f}，该类别没有可绘制的 PR 点。", spec)
         if len(points) > 1500:
             points = [points[round(i * (len(points) - 1) / 1499)] for i in range(1500)]
-        spec = _base(points, width=420, height=270, mark={"type": "line", "color": COLORS[0]},
+        spec = _base(points, width=420, height=270, mark={"type": "line", "color": COLORS[0], "point": True},
                      encoding={"x": {"field": "recall", "type": "quantitative", "title": "召回率", "scale": {"domain": [0, 1]}},
                                "y": {"field": "precision", "type": "quantitative", "title": "精确率", "scale": {"domain": [0, 1]}},
                                "order": {"field": "rank", "type": "quantitative"},

@@ -75,6 +75,17 @@ def test_comparison_respects_groups_and_metric_direction():
         comparison_chart({"kind": "matrix", "entries": [{"label": "A", "rows": [None]}, {"label": "B"}]})
 
 
+def test_empty_pr_curve_explains_missing_points():
+    class EmptyReview(ExampleReview):
+        def pr_curve(self, class_id, threshold):
+            return {"class_name": "目标", "points": []}
+
+    chart = run_chart(EmptyReview(), {"kind": "pr", "class_id": 0})
+    assert "没有可绘制" in chart["caption"]
+    assert "暂无 PR 点" in chart["spec"]["data"]["values"][0]["message"]
+    assert b"<svg" in render_figure(chart, "svg")
+
+
 def test_report_and_bundle_are_self_contained():
     doc = document(ExampleReview(), {"charts": [{"kind": "violin", "metric": "en"}],
                                      "sections": ["metrics", "charts", "tasks"]}, lambda *args: b"")

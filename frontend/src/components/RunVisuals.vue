@@ -22,6 +22,11 @@ const rows = computed(() => props.summary.rows.filter(row => (row.condition || '
 const metrics = computed(() => rows.value.filter(row => row.family === 'fusion' || row.family === 'iqa'))
 const higherBetter = computed(() => props.summary.metrics.find(item => item.id === metric.value)?.higher_better ?? true)
 const tasks = computed(() => (['detection', 'segmentation'] as const).filter(name => !!props.summary.tasks[name]))
+watch(() => props.summary.tasks.detection?.class_rows, list => {
+  const candidates = (list || []).filter(row => Number(row.target_count) > 0 && Number(row.prediction_count) > 0)
+    .sort((a, b) => Number(b.tp || 0) - Number(a.tp || 0) || Number(b.target_count) - Number(a.target_count))
+  classId.value = Number(candidates[0]?.class_id ?? 0)
+}, { immediate: true })
 watch(metrics, list => {
   if (!list.some(row => row.metric === metric.value)) metric.value = list.find(row => row.metric === 'ssim')?.metric || list[0]?.metric || ''
   if (!list.some(row => row.metric === second.value) || second.value === metric.value)
